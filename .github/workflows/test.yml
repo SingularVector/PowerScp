@@ -1,29 +1,38 @@
 name: PowerShell tests
-on: [push, pull_request]
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 env:
   POWERSHELL_TELEMETRY_OPTOUT: '1'
   POWERSHELL_UPDATECHECK: 'Off'
+
 permissions:
   contents: read
+
 jobs:
   test:
+    name: Regression tests (${{ matrix.shell }})
     runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         shell: [powershell, pwsh]
     steps:
       - uses: actions/checkout@v4
-      - name: Install Pester and run regression tests
-        shell: ${{ matrix.shell }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          if ($PSVersionTable.PSEdition -eq 'Desktop') {
-            Install-PackageProvider NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
-          }
-          Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
-          Import-Module Pester -RequiredVersion 5.7.1
-          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -Scope CurrentUser
-          ./scripts/Test-StaticAnalysis.ps1
-          Invoke-Pester ./tests -CI -Output Detailed
+        with:
+          persist-credentials: false
+
+      # The shell field must be literal; matrix expressions belong in the guard.
+      - name: Test with Windows PowerShell 5.1
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: ./scripts/Invoke-CiTests.ps1
+
+      - name: Test with PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./scripts/Invoke-CiTests.ps1

@@ -1,48 +1,52 @@
 # PowerScp
 
+[![CI](https://github.com/SingularVector/PowerScp/actions/workflows/test.yml/badge.svg)](https://github.com/SingularVector/PowerScp/actions/workflows/test.yml)
 [![PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%20%7C%207-5391FE?logo=powershell)](https://github.com/PowerShell/PowerShell)
 [![WinSCP](https://img.shields.io/badge/WinSCP-integrated-2E7D32)](https://winscp.net/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
 PowerScp is a PowerShell module for moving files reliably between local and remote systems. It uses [WinSCP](https://winscp.net/) to handle SFTP, SCP, FTP, FTPS, WebDAV, WebDAVS and S3 connections.
 
-This project started with a very practical problem: moving files to a remote server from PowerShell often turns into a pile of brittle copy/paste logic. PowerScp is built to make that workflow more predictable, reusable, and easier to reason about in real automation work.
+Use it for scheduled report uploads, remote file inventories and synchronisation,
+with explicit session settings and cleanup. SSH host fingerprints must be verified
+before connecting.
 
-## Why it matters
+| Runtime | Platform | Project checks |
+| --- | --- | --- |
+| Windows PowerShell 5.1 or PowerShell 7 | Live transfers require Windows; offline wrapper tests can run on Linux/macOS | [Windows CI](https://github.com/SingularVector/PowerScp/actions/workflows/test.yml); [test scope and live-test setup](docs/TESTING.md) |
 
-File transfer work is one of the most common places where automation breaks: mismatched paths, unclear sessions, weak validation, and fragile scripts that are difficult to maintain. PowerScp is designed to make those transfers more predictable, safer, and easier to trust in real operational work.
+## Preview an SFTP upload
 
-## Why this project exists
+From the repository root, use an existing report, your server's verified fingerprint
+and an account authorised for the destination. This example opens a real connection
+but previews the upload with `-WhatIf`:
 
-PowerScp exists to reduce the friction in one of the most common operational tasks: moving files between systems in a safe and repeatable way. Whether the job is a scheduled upload, a report handoff, a remote sync, or a file inventory, the goal is the same: make remote transfer scripting clearer, more controlled, and easier to trust.
+```powershell
+Import-Module ./PowerScp.psd1
 
-PowerScp is designed for operational environments where secure and controlled file transfer matters. It is built to support repeatable automation around remote file movement, validation, and synchronization, with explicit session handling and secure connection checks intended for real-world scripting workflows.
+$connection =
+@{
+    RemoteHost           = 'sftp.example.org'
+    Protocol             = 'Sftp'
+    Credentials          = (Get-Credential)
+    SshHostKeyFingerprint = '<verified SSH host fingerprint>'
+}
 
-## Portfolio highlights
+$session = New-ScpSession @connection
 
-- PowerShell-first file transfer tooling for real automation workflows
-- support for SFTP, SCP, FTP, FTPS, WebDAV, WebDAVS and S3
-- explicit session setup, fingerprint validation and secure connection settings
-- remote listing, synchronization, content reads and file operations in one toolkit
-- practical operational focus rather than abstract plumbing
+try
+{
+    Send-ScpItem -Session $session -LocalPath './report.csv' -RemotePath '/incoming' -WhatIf
+}
+finally
+{
+    Remove-ScpSession -Session $session
+}
+```
 
-## Use cases
-
-PowerScp is useful in the kind of work that comes up in administration, operations and automation projects:
-
-- uploading reports or generated files to a remote server
-- synchronizing a local folder with a remote directory
-- retrieving nightly exports or backup artifacts
-- validating remote content before processing it further
-- scripting secure file movement without rewriting raw WinSCP code each time
-
-## Project philosophy
-
-PowerScp values explicit connection settings, secure defaults, predictable behavior, and practical automation over clever abstractions. The goal is to make remote file work feel straightforward, reviewable, and dependable when it matters most.
-
-## Project status
-
-PowerScp is an active, practical PowerShell module built around real transfer workflows rather than abstract wrappers. It is designed to be useful in day-to-day automation and infrastructure work, while keeping connection behavior explicit and easy to review.
+The preview reports the proposed transfer; it does not upload the report. Remove
+`-WhatIf` only after reviewing the source and destination. Offline tests check
+wrapper behaviour, while a real server is needed to validate transfer protocols.
 
 ## What you need
 
@@ -57,7 +61,6 @@ If you update WinSCP yourself, keep the executable and both assemblies on the sa
 - [CHANGELOG.md](./CHANGELOG.md)
 - [docs/TESTING.md](./docs/TESTING.md)
 - [docs/REVIEW.md](./docs/REVIEW.md)
-- [docs/FEATURE-COMPARISON.md](./docs/FEATURE-COMPARISON.md)
 - [bin/README.md](./bin/README.md)
 
 ## Help wanted
@@ -100,14 +103,17 @@ $verifiedFingerprint = 'ssh-ed25519 255 <your verified SHA-256 fingerprint>'
 $session = New-ScpSession -RemoteHost 'sftp.example.org' -Protocol Sftp `
     -Credentials $credential -SshHostKeyFingerprint $verifiedFingerprint
 
-try {
+try
+{
     Get-ScpChildItem -Session $session -RemotePath '/incoming' -Recurse -FilesOnly
 
     Send-ScpItem -Session $session -LocalPath './report.csv' -RemotePath '/incoming' -WhatIf
     Send-ScpItem -Session $session -LocalPath './report.csv' -RemotePath '/incoming'
 
     Receive-ScpItem -Session $session -RemotePath '/outgoing/*.csv' -LocalPath './downloads'
-} finally {
+}
+finally
+{
     Remove-ScpSession -Session $session
 }
 ```
