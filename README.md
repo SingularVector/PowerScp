@@ -122,15 +122,15 @@ Closing the session in a `finally` block releases its resources even when an ope
 
 ## Working with files
 
-`Send-ScpItem` takes local file or directory paths and uploads them to a remote directory. It creates the destination directory and any missing parents. Local paths are treated literally, so a filename containing brackets is handled as a filename rather than a wildcard pattern.
+`Send-ScpItem` takes local file or directory paths and uploads them to a remote directory. It checks or creates the destination directory and any missing parents once per approved upload batch and session. If the destination disappears during the batch, a failed transfer is reported rather than rechecking the directory before every file. Local paths are treated literally, so a filename containing brackets is handled as a filename rather than a wildcard pattern.
 
-Uploading a directory keeps its folder structure. If you use `-TransferFilesOnly`, the module collects files from the entire directory tree and puts them directly into the destination directory. It rejects duplicate filenames before uploading, since flattening those files would cause them to overwrite one another.
+Uploading a directory keeps its folder structure. If you use `-TransferFilesOnly`, the module collects files from the entire directory tree and puts them directly into the destination directory. All upload modes reject duplicate destination names in the supplied source set before uploading, including names that differ only by case. Flattening does not include hidden files by default. With `-Remove`, overlapping local directory sources and their descendants are rejected before transfer.
 
 `Receive-ScpItem` downloads files into an existing local directory. Its remote paths can use WinSCP file masks, such as `/outgoing/*.csv`. Add `-LiteralPath` when a filename contains mask characters. To rename one file during transfer, use `-DestinationFileName`; downloads also require `-LiteralPath` for this option, a remote file source and a valid Windows destination filename.
 
 Uploads and downloads keep the source files by default. Use `-Remove` when you deliberately want to delete each source after a successful transfer.
 
-Commands that change files or directories support `-WhatIf` and `-Confirm`. For uploads, `-WhatIf` also prevents the destination directory from being created. Failed transfers and other operations report errors so your script can handle them.
+Commands that change files or directories support `-WhatIf` and `-Confirm`. For uploads, `-WhatIf` also prevents the destination directory from being created. Failed transfers, remote command executions and file removals terminate their command invocation, including multi-item requests. Previously completed operations are not rolled back; use `try`/`catch` to handle the failure explicitly.
 
 ### Transfer options
 
@@ -149,7 +149,7 @@ Send-ScpItem -Session $session -LocalPath './data' -RemotePath '/data' `
 
 Use `Get-ScpChildItem` to list a directory. Add `-Recurse` to include its subdirectories and `-FilesOnly` to leave directories out of the results.
 
-With `-Recurse`, `-Depth 1` includes items up to one subdirectory level below the starting directory. A depth of zero means no limit. WinSCP still searches the full tree before the module filters the results, so setting a depth does not reduce the remote search.
+With `-Recurse`, `-Depth 1` lists the starting directory and its immediate subdirectories, without opening deeper directories. Directory entries at the depth boundary can still appear in the results. A depth of zero means no limit and delegates recursion to WinSCP. Bounded traversal uses the same Windows wildcard matching as WinSCP, including literal brackets, and warns when a child directory cannot be read. An unreadable starting directory reports an error.
 
 Use `-DirectoriesOnly` to list directories or `-Name` to return names instead of file objects. With no remote path, listings start at the session's current directory.
 
@@ -170,13 +170,13 @@ For a list of the changes before you transfer anything, run `Compare-ScpDirector
 
 ## Connection settings
 
-`New-ScpSession` accepts either a credential object or a username and password. You can also supply an SSH private key with `-SshKeyPath` and, for an encrypted key, its passphrase with `-SshKeyPassword`. An unencrypted key does not need a passphrase.
+`New-ScpSession` accepts either a credential object or a username and password. You can also supply an SSH private key with `-SshKeyPath` and, for an encrypted key, its passphrase with `-SshKeyPassword`. An unencrypted key does not need a passphrase. Prefer `-SecurePrivateKeyPassphrase` for new scripts. Both passphrase representations require an SSH private key or TLS client certificate and cannot be combined with `-NoSSHKeyPassword`.
 
 SCP remains the default protocol for compatibility with older scripts. Specify `-Protocol Sftp` for SFTP connections. If you leave the port unspecified, WinSCP chooses the protocol's default port.
 
 `Get-HostFingerPrint` can scan SSH host key fingerprints and TLS certificate fingerprints. For a TLS scan, supply the appropriate FTPS or secure WebDAV settings. Verify a scanned fingerprint independently before trusting it. `-TlsHostCertificateFingerprint` lets you supply a trusted TLS certificate fingerprint when opening a connection.
 
-`-NoSshKeyCheck` and `-NoTlsCheck` disable the corresponding identity checks. Passing either switch as `$false` keeps verification enabled.
+`-NoSshKeyCheck` and `-NoTlsCheck` disable the corresponding identity checks. Passing either switch as `$false` keeps verification enabled. An explicitly selected `SshHostKeyPolicy AcceptNew` is compatible with `-NoSshKeyCheck:$false`; combining that false switch with an explicit policy that accepts any host key is rejected.
 
 For settings that do not have a dedicated parameter, including additional S3 configuration, use `-RawSettings` with a hashtable of [WinSCP raw settings](https://winscp.net/eng/docs/rawsettings).
 
@@ -278,10 +278,13 @@ The permission factory also accepts symbolic text, a decimal bitmask or individu
 
 Remote copying and command execution depend on server support. `Remove-ScpItem` treats paths literally, including filenames with wildcard characters. Add `-UseFileMask` explicitly for cleanup patterns such as `/incoming/*.tmp`. `New-ScpDirectory -SuppressOutput` hides success output; errors are still reported.
 
+Every public command includes comment-based help with parameter descriptions and usage examples.
 For help with a command, run:
 
 ```powershell
-Get-Help Send-ScpItem
+Get-Help Send-ScpItem -Full
+Get-Help New-ScpSession -Examples
+Get-Help Receive-ScpItem -Parameter LiteralPath
 Get-Command Send-ScpItem -Syntax
 ```
 
@@ -300,7 +303,18 @@ Version 1.1 requires PowerShell 5.1 or later. It also changes a few defaults and
 
 Version 1.2 adds the commands and connection settings described above. Move/copy now requires `Force` to replace an existing file. S3 uses TLS by default, and FTP options are validated against the selected protocol.
 
-The [code review notes](docs/REVIEW.md) describe the earlier fixes. The [feature comparison](docs/FEATURE-COMPARISON.md) maps PowerScp to the WinSCP Gallery module and explains the features chosen for 1.2.
+### Pending safety changes
+
+Remote paths must use forward slashes. Commands no longer silently convert backslashes into directory separators, because a backslash can be part of a remote filename. Backslash-containing remote filenames are not supported by these wrappers. If an older script deliberately supplies Windows-style separators, convert them explicitly with `Format-StringPath` before calling a remote command:
+
+```powershell
+$remotePath = Format-StringPath 'reports\daily.csv'
+Get-ScpItem -Session $session -RemotePath $remotePath -LiteralPath
+```
+
+This legacy conversion is intentional; do not use it to process paths returned by a remote server if they contain literal backslashes. Multiple source paths targeting the same upload name, explicit empty destination filenames and conflicting authentication settings now fail rather than being silently accepted.
+
+The [code review notes](docs/REVIEW.md) describe the earlier fixes.
 
 ## Module organization
 

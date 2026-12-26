@@ -21,6 +21,6 @@
         throw 'Content writes require Binary transfer mode to preserve exact bytes.'
     }
 
-    # Resume/temporary settings on a fresh unique local file are not needed.
+    # Return the validated options unchanged; do not mutate a caller-owned object.
     $TransferOptions
 }

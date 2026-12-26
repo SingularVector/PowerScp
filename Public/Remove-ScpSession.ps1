@@ -2,7 +2,27 @@
 {
     <#
         .SYNOPSIS
-            Dispose a session; disposed sessions cannot be reused.
+            Dispose a WinSCP session and remove its registration.
+
+        .DESCRIPTION
+            Releases resources and removes entries referencing this object from the session
+            registry. A disposed session cannot be reused. Supports WhatIf and Confirm.
+
+        .PARAMETER Session
+            WinSCP session to dispose. Accepts sessions through the pipeline.
+
+        .EXAMPLE
+            Remove-ScpSession -Session $session
+            Disposes the session after completing file operations.
+
+        .OUTPUTS
+            System.Boolean
+
+        .LINK
+            Close-ScpSession
+
+        .LINK
+            New-ScpSession
     #>
 
     [CmdletBinding(SupportsShouldProcess)]

@@ -2,28 +2,60 @@
 {
     <#
         .SYNOPSIS
-            Download remote file masks into an existing local directory.
-
-        .PARAMETER Remove
-            Remove remote sources after successful download. Disabled by default.
+            Download remote files or directories into a local directory.
 
         .DESCRIPTION
-            Remote paths are WinSCP masks unless LiteralPath is set. LocalPath must be an
-            existing filesystem directory. Sources are retained unless Remove is set.
+            The local destination must already exist. Remote paths are WinSCP masks by default;
+            LiteralPath selects exact items. Existing local files can be overwritten by default.
+            Remote sources remain unless Remove is supplied. A failed transfer stops the
+            invocation; earlier successful transfers are not rolled back. Supports WhatIf and
+            Confirm.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER RemotePath
+            One or more remote WinSCP file masks or literal paths. Use forward slashes.
+
+        .PARAMETER LocalPath
+            Existing local filesystem directory for the downloads.
+
+        .PARAMETER TransferOptions
+            A reusable WinSCP.TransferOptions object, for example from New-ScpTransferOptions.
+            Omit it to use the module defaults.
+
+        .PARAMETER Remove
+            Delete remote sources after successful transfer. Disabled by default.
 
         .PARAMETER LiteralPath
-            Escapes remote mask characters so a specific file or directory is selected.
+            Escape WinSCP mask characters in the source path to select a specific file or
+            directory.
 
         .PARAMETER DestinationFileName
-            A valid Windows leaf filename. Requires one literal remote file, not a directory.
+            A valid Windows filename for one downloaded file. Requires exactly one literal remote
+            file, not a directory.
 
         .EXAMPLE
-            Receive-ScpItem -Session $session -RemotePath '/outgoing/*.csv' -LocalPath './downloads'
-            Downloads matching CSV files without removing remote sources.
+            Receive-ScpItem -Session $session -RemotePath '/outgoing/*.csv' -LocalPath './downloads' -WhatIf
+            Previews downloading CSV files into an existing local directory, keeping the remote
+            sources.
 
         .EXAMPLE
-            Receive-ScpItem -Session $session -RemotePath '/report[1].txt' -LiteralPath -LocalPath './downloads' -DestinationFileName 'saved.txt'
-            Downloads a literal bracket filename under a new local name.
+            Receive-ScpItem -Session $session -RemotePath '/outgoing/report[1].txt' -LiteralPath -LocalPath './downloads' -DestinationFileName 'saved.txt'
+            Downloads a literal bracket filename under a different local name.
+
+        .OUTPUTS
+            WinSCP.TransferOperationResult
+
+        .LINK
+            Send-ScpItem
+
+        .LINK
+            New-ScpTransferOptions
+
+        .LINK
+            https://winscp.net/eng/docs/library_session_getfiles
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -53,6 +85,7 @@
         [switch]
         $LiteralPath,
 
+        [ValidateNotNullOrEmpty()]
         [string]
         $DestinationFileName
     )
@@ -82,33 +115,41 @@
             $destination = Join-Path $directory.FullName $DestinationFileName
         }
 
-        foreach ($path in $RemotePath)
+        foreach ($path in (Resolve-ScpRemotePath $RemotePath))
         {
-            $source = Format-StringPath $path
-
-            if ($DestinationFileName -and $Session.GetFileInfo($source).IsDirectory)
+            try
             {
-                throw 'DestinationFileName requires a remote file, not a directory.'
+                $source = $path
+
+                if ($DestinationFileName -and $Session.GetFileInfo($source).IsDirectory)
+                {
+                    throw 'DestinationFileName requires a remote file, not a directory.'
+                }
+
+                # Validate metadata using the exact path before converting it to a transfer mask.
+                if ($LiteralPath)
+                {
+                    $source = [WinSCP.RemotePath]::EscapeFileMask($source)
+                }
+
+                $action = 'Download'
+
+                if ($Remove)
+                {
+                    $action = 'Download and remove remote source'
+                }
+
+                if ($PSCmdlet.ShouldProcess("$path -> $destination", $action))
+                {
+                    $result = $Session.GetFiles($source, $destination, [bool]$Remove, $TransferOptions)
+
+                    $result.Check()
+                    $result
+                }
             }
-
-            if ($LiteralPath)
+            catch
             {
-                $source = [WinSCP.RemotePath]::EscapeFileMask($source)
-            }
-
-            $action = 'Download'
-
-            if ($Remove)
-            {
-                $action = 'Download and remove remote source'
-            }
-
-            if ($PSCmdlet.ShouldProcess("$path -> $destination", $action))
-            {
-                $result = $Session.GetFiles($source, $destination, [bool]$Remove, $TransferOptions)
-
-                $result.Check()
-                $result
+                $PSCmdlet.ThrowTerminatingError($_)
             }
         }
     }

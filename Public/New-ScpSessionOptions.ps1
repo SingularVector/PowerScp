@@ -2,18 +2,163 @@
 {
     <#
         .SYNOPSIS
-            Build reusable connection options without opening a connection.
+            Build reusable WinSCP connection options without opening a connection.
 
         .DESCRIPTION
-            Credentials are a username/password for most protocols or an access key/secret
-            for S3. S3 uses TLS by default. SessionUrl accepts WinSCP session URLs; avoid
-            embedding passwords in URLs. Explicit parameters override parsed URL settings.
+            Creates an options object in memory, applying the protocol, credentials and security
+            settings to any supplied session URL. Explicit settings override parsed URL values.
+            Use the resulting object with New-ScpSession or Get-HostFingerPrint.
 
-        .PARAMETER S3CredentialsFromEnvironment
-            Let WinSCP read AWS environment variables or its supported AWS credential files.
+        .PARAMETER RemoteHost
+            Server hostname or address. Required to open a connection unless supplied by
+            SessionUrl or the default S3 endpoint.
+
+        .PARAMETER UserName
+            Login name, or access key ID for S3. Use Credentials instead for new scripts. Do not
+            combine with Credentials.
+
+        .PARAMETER UserPassword
+            Legacy plaintext password or S3 secret access key. Prefer Credentials and do not put
+            secrets in command history or scripts.
+
+        .PARAMETER Credentials
+            A PSCredential object containing a username and secure password, or the S3 access key
+            ID and secret. Do not combine with UserName or UserPassword.
+
+        .PARAMETER Protocol
+            Connection protocol: Scp (default for compatibility), Sftp, Ftp, Webdav or S3. Specify
+            Sftp explicitly for SFTP.
+
+        .PARAMETER ServerPort
+            Remote TCP port. Zero (default) lets WinSCP choose the protocol port.
+
+        .PARAMETER ConnectionTimeOut
+            Connection response timeout as a TimeSpan, default 15 seconds.
+
+        .PARAMETER NoSshKeyCheck
+            Legacy switch that accepts any SSH host key when true, disabling identity
+            verification. Avoid it; use a verified fingerprint. Explicit false disables the bypass
+            and conflicts with a policy that accepts any key.
+
+        .PARAMETER NoTlsCheck
+            Accept any TLS certificate when true, disabling certificate verification. Avoid it;
+            use normal certificate validation or a verified certificate fingerprint. Explicit
+            false keeps validation enabled.
+
+        .PARAMETER SshHostKeyFingerprint
+            One or more independently verified SSH host key fingerprints. Multiple values are
+            joined as alternatives.
+
+        .PARAMETER SshHostKeyPolicy
+            Check (default) requires a verified fingerprint for SSH. AcceptNew uses trust on first
+            use; GiveUpSecurityAndAcceptAny disables host key verification and is not recommended.
+
+        .PARAMETER SshKeyPath
+            Literal local path to an SSH private key file. The file must exist.
+
+        .PARAMETER SshKeyPassword
+            Legacy plaintext private-key or client-certificate passphrase. Prefer
+            SecurePrivateKeyPassphrase. Requires a key or client certificate and cannot be
+            combined with the secure passphrase.
+
+        .PARAMETER SecurePrivateKeyPassphrase
+            SecureString passphrase for an SSH private key or TLS client certificate. Requires the
+            corresponding key or certificate path.
+
+        .PARAMETER NoSSHKeyPassword
+            Compatibility switch for an unencrypted key. No passphrase is needed by default;
+            conflicts with a supplied passphrase.
+
+        .PARAMETER FtpMode
+            FTP data connection mode: Passive (default) or Active. Requires Protocol Ftp.
+
+        .PARAMETER FtpSecure
+            FTP security mode: None (plain FTP, default), Explicit or Implicit TLS. Requires
+            Protocol Ftp. Prefer encrypted FTP when supported.
+
+        .PARAMETER WebDavSecure
+            Enable TLS for WebDAV. Use only with Protocol Webdav; conflicts with Secure false when
+            enabled.
+
+        .PARAMETER WebDavRoot
+            Remote root for WebDAV or S3, for example /dav or /bucket. Use forward slashes. Cannot
+            be combined with S3Bucket.
+
+        .PARAMETER Secure
+            Enable or disable TLS for WebDAV or S3. S3 uses TLS by default; false explicitly
+            selects unencrypted HTTP.
+
+        .PARAMETER TlsHostCertificateFingerprint
+            Independently verified TLS certificate fingerprint for a server requiring explicit
+            trust. Do not use an unverified value.
+
+        .PARAMETER TlsClientCertificatePath
+            Literal local path to a TLS client certificate file for certificate-based
+            authentication.
+
+        .PARAMETER RawSettings
+            Hashtable of additional WinSCP raw session settings. Named S3 settings take precedence
+            over matching raw settings.
+
+        .PARAMETER SessionUrl
+            WinSCP session URL, such as ftpes://example.org:2121/. Explicit connection parameters
+            override parsed values. Avoid passwords in URLs.
 
         .PARAMETER Scan
-            Build options for fingerprint scanning without requiring a trusted SSH key.
+            Build options for scanning a host fingerprint without first supplying a trusted SSH
+            fingerprint. This is not a request to disable verification when opening a connection.
+
+        .PARAMETER S3Bucket
+            S3 bucket name without slashes. Sets the connection root; cannot be combined with
+            WebDavRoot.
+
+        .PARAMETER S3Region
+            S3 region name, for example eu-central-1.
+
+        .PARAMETER S3SessionToken
+            SecureString token for temporary S3 credentials. WinSCP receives it through its raw
+            settings.
+
+        .PARAMETER S3UrlStyle
+            VirtualHost or Path addressing. Some S3-compatible endpoints require Path.
+
+        .PARAMETER S3CredentialsFromEnvironment
+            Use WinSCP credential discovery through supported AWS environment variables or
+            credential files. Do not combine with explicit access keys.
+
+        .PARAMETER S3Profile
+            Named AWS credential profile supported by WinSCP. Enables environment/profile
+            credential lookup; cannot be combined with explicit access keys or
+            S3CredentialsFromEnvironment false.
+
+        .EXAMPLE
+            $connection = @{
+                RemoteHost            = 'sftp.example.org'
+                Protocol              = 'Sftp'
+                Credentials           = (Get-Credential)
+                SshHostKeyFingerprint = $verifiedFingerprint
+            }
+
+            $options = New-ScpSessionOptions @connection
+            Constructs SFTP connection options using an independently verified fingerprint. No
+            connection is opened.
+
+        .EXAMPLE
+            $options = New-ScpSessionOptions -Protocol S3 -S3Region eu-central-1 -S3Profile backup
+            Constructs encrypted S3 session options using the named AWS profile supported by
+            WinSCP.
+
+        .OUTPUTS
+            WinSCP.SessionOptions
+
+        .LINK
+            New-ScpSession
+
+        .LINK
+            Get-HostFingerPrint
+
+        .LINK
+            https://winscp.net/eng/docs/library_sessionoptions
     #>
 
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingUsernameAndPasswordParams', '', Justification = 'Legacy username/password parameters are retained for compatibility; PSCredential is the recommended alternative.')]
@@ -139,6 +284,11 @@
         throw 'Use one private-key passphrase parameter.'
     }
 
+    if ($NoSSHKeyPassword -and ($SshKeyPassword -or $SecurePrivateKeyPassphrase))
+    {
+        throw 'NoSSHKeyPassword conflicts with a supplied passphrase.'
+    }
+
     if ($ConnectionTimeOut -le [timespan]::Zero)
     {
         throw 'ConnectionTimeOut must be positive.'
@@ -173,226 +323,11 @@
         $options.Timeout = $ConnectionTimeOut
     }
 
-    if ($Credentials)
-    {
-        $options.UserName = $Credentials.UserName
-        $options.SecurePassword = $Credentials.Password
-    }
-    else
-    {
-        if (!$SessionUrl -or $PSBoundParameters.ContainsKey('UserName'))
-        {
-            $options.UserName = $UserName
-        }
-
-        if ($PSBoundParameters.ContainsKey('UserPassword'))
-        {
-            $options.Password = $UserPassword
-        }
-    }
-
-    if ($PSBoundParameters.ContainsKey('SshHostKeyPolicy'))
-    {
-        $options.SshHostKeyPolicy = $SshHostKeyPolicy
-    }
-
-    if ($NoSshKeyCheck)
-    {
-        if ($PSBoundParameters.ContainsKey('SshHostKeyPolicy') -and $SshHostKeyPolicy -ne 'GiveUpSecurityAndAcceptAny')
-        {
-            throw 'NoSshKeyCheck conflicts with SshHostKeyPolicy.'
-        }
-
-        $options.SshHostKeyPolicy = 'GiveUpSecurityAndAcceptAny'
-    }
-    elseif ($PSBoundParameters.ContainsKey('NoSshKeyCheck'))
-    {
-        $options.SshHostKeyPolicy = 'Check'
-    }
-
-    # Check whether the switch was bound so an explicit false value is applied too.
-    if ($PSBoundParameters.ContainsKey('NoTlsCheck'))
-    {
-        $options.GiveUpSecurityAndAcceptAnyTlsHostCertificate = [bool]$NoTlsCheck
-    }
-
-    if ($SshHostKeyFingerprint)
-    {
-        $options.SshHostKeyFingerprint = $SshHostKeyFingerprint -join ';'
-    }
-
-    if (!$Scan -and $options.Protocol -in @('Scp', 'Sftp') -and $options.SshHostKeyPolicy -eq 'Check' -and !$options.SshHostKeyFingerprint)
-    {
-        throw 'Specify SshHostKeyFingerprint or choose an explicit SshHostKeyPolicy.'
-    }
-
-    if ($SshKeyPassword -and !$SshKeyPath)
-    {
-        throw 'SshKeyPassword requires SshKeyPath.'
-    }
-
-    if ($SshKeyPath)
-    {
-        $options.SshPrivateKeyPath = (Resolve-Path -LiteralPath $SshKeyPath -ErrorAction Stop).ProviderPath
-    }
-
-    if ($SshKeyPassword)
-    {
-        $options.PrivateKeyPassphrase = $SshKeyPassword
-    }
-
-    if ($SecurePrivateKeyPassphrase)
-    {
-        $options.SecurePrivateKeyPassphrase = $SecurePrivateKeyPassphrase
-    }
-
-    if ($TlsClientCertificatePath)
-    {
-        $options.TlsClientCertificatePath = (Resolve-Path -LiteralPath $TlsClientCertificatePath -ErrorAction Stop).ProviderPath
-    }
-
-    if ($TlsHostCertificateFingerprint)
-    {
-        $options.TlsHostCertificateFingerprint = $TlsHostCertificateFingerprint
-    }
-
-    if (($PSBoundParameters.ContainsKey('FtpMode') -or $PSBoundParameters.ContainsKey('FtpSecure')) -and $options.Protocol -ne 'Ftp')
-    {
-        throw 'FtpMode and FtpSecure require Protocol Ftp.'
-    }
-
-    if ($options.Protocol -eq 'Ftp')
-    {
-        if (!$SessionUrl -or $PSBoundParameters.ContainsKey('FtpMode'))
-        {
-            $options.FtpMode = $FtpMode
-        }
-
-        if (!$SessionUrl -or $PSBoundParameters.ContainsKey('FtpSecure'))
-        {
-            $options.FtpSecure = $FtpSecure
-        }
-    }
-
-    if ($WebDavSecure -and $options.Protocol -ne 'Webdav')
-    {
-        throw 'WebDavSecure requires Protocol Webdav.'
-    }
-
-    if (($WebDavRoot -or $PSBoundParameters.ContainsKey('Secure')) -and $options.Protocol -notin @('Webdav', 'S3'))
-    {
-        throw 'RootPath and Secure require Protocol Webdav or S3.'
-    }
-
-    if ($PSBoundParameters.ContainsKey('Secure'))
-    {
-        $options.Secure = $Secure
-    }
-    elseif ($PSBoundParameters.ContainsKey('WebDavSecure'))
-    {
-        $options.Secure = [bool]$WebDavSecure
-    }
-    elseif ($options.Protocol -eq 'S3' -and (!$SessionUrl -or $PSBoundParameters.ContainsKey('Protocol')))
-    {
-        $options.Secure = $true
-    }
-
-    if ($WebDavSecure -and $PSBoundParameters.ContainsKey('Secure') -and !$Secure)
-    {
-        throw 'WebDavSecure conflicts with Secure false.'
-    }
-
-    if ($WebDavRoot)
-    {
-        $options.RootPath = Format-StringPath $WebDavRoot
-    }
-
-    # Copy raw settings before applying named S3 options, which take precedence.
-    $settings = @{}
-
-    foreach ($key in $RawSettings.Keys)
-    {
-        $settings[$key] = [string]$RawSettings[$key]
-    }
-
-    $s3Parameters = @('S3Bucket', 'S3Region', 'S3SessionToken', 'S3UrlStyle', 'S3CredentialsFromEnvironment', 'S3Profile')
-
-    if (@($PSBoundParameters.Keys | Where-Object `
-            {
-                $_ -in $s3Parameters
-            }).Count -and $options.Protocol -ne 'S3')
-    {
-        throw 'S3 settings require Protocol S3.'
-    }
-
-    if ($S3Bucket)
-    {
-        if ($S3Bucket -match '[/\\]')
-        {
-            throw 'S3Bucket must be a bucket name, without a path.'
-        }
-
-        if ($WebDavRoot)
-        {
-            throw 'Use S3Bucket or RootPath, not both.'
-        }
-
-        $options.RootPath = '/' + $S3Bucket
-    }
-
-    if ($S3Region)
-    {
-        $settings['S3DefaultRegion'] = $S3Region
-    }
-
-    if ($S3UrlStyle)
-    {
-        # WinSCP expects the URL style as a numeric string: 1 for path, 0 for virtual host.
-        $settings['S3UrlStyle'] = [string][int]($S3UrlStyle -eq 'Path')
-    }
-
-    if ($S3Profile)
-    {
-        if ($PSBoundParameters.ContainsKey('S3CredentialsFromEnvironment') -and !$S3CredentialsFromEnvironment)
-        {
-            throw 'S3Profile requires environment credential lookup.'
-        }
-
-        $S3CredentialsFromEnvironment = $true
-        $settings['S3Profile'] = $S3Profile
-    }
-
-    if ($S3CredentialsFromEnvironment -and ($Credentials -or $options.UserName -or $options.Password))
-    {
-        throw 'Use AWS environment/profile credentials or explicit access keys, not both.'
-    }
-
-    if ($PSBoundParameters.ContainsKey('S3CredentialsFromEnvironment') -or $S3Profile)
-    {
-        $settings['S3CredentialsEnv'] = [string][int][bool]$S3CredentialsFromEnvironment
-    }
-
-    if ($S3SessionToken)
-    {
-        # WinSCP raw settings require a string. Clear the temporary plaintext copy afterwards.
-        $token = [System.Net.NetworkCredential]::new('', $S3SessionToken).Password
-
-        try
-        {
-            $options.AddRawSettings('S3SessionToken', $token)
-        }
-        finally
-        {
-            $token = $null
-        }
-
-        $settings.Remove('S3SessionToken')
-    }
-
-    foreach ($key in $settings.Keys)
-    {
-        $options.AddRawSettings([string]$key, $settings[$key])
-    }
+    # Apply independent groups in precedence order. Only explicitly bound settings
+    # override a parsed URL; the public parameter defaults remain authoritative.
+    Initialize-ScpAuthentication -Options $options -Parameters $PSBoundParameters
+    Initialize-ScpProtocolOptions -Options $options -Parameters $PSBoundParameters -FtpMode $FtpMode -FtpSecure $FtpSecure
+    Initialize-ScpRawSettings -Options $options -Parameters $PSBoundParameters
 
     $options
 }

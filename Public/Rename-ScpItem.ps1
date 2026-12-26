@@ -5,17 +5,42 @@
             Rename a remote item within its current directory.
 
         .DESCRIPTION
-            NewName is an exact leaf name, never a destination directory. Existing
-            directories are rejected. Force permits file replacement with backup recovery.
+            Treats the new name as an exact destination name rather than a directory. Existing
+            directories are rejected. Force uses sibling backup recovery for file replacement; the
+            operation is not atomic and requires server rename/delete support. Supports WhatIf and
+            Confirm.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER RemotePath
+            Literal remote source path using forward slashes.
+
+        .PARAMETER NewName
+            A single new filename or directory name, without a path.
 
         .PARAMETER Force
-            Preserves an existing target file under a unique sibling backup name, then
-            replaces it. On failure, restores it if the target is absent; otherwise reports
-            the retained backup path. This process is not atomic and needs server rename support.
+            Allow replacing an existing file. The previous target is saved under a unique sibling
+            backup name and restored on failure when safe. Directories cannot be replaced; the
+            operation is not atomic. A retained backup path is reported if recovery or cleanup
+            fails.
+
+        .PARAMETER PassThru
+            Return metadata for the renamed item.
 
         .EXAMPLE
-            Rename-ScpItem -Session $session -RemotePath '/incoming/report.tmp' -NewName 'report.csv' -PassThru
-            Renames within the same directory and returns the resulting metadata.
+            Rename-ScpItem -Session $session -RemotePath '/powerscp-test/report.tmp' -NewName 'report.csv' -WhatIf
+            Previews renaming a file in its current directory.
+
+        .OUTPUTS
+            WinSCP.RemoteFileInfo when PassThru is set; otherwise no output.
+
+        .LINK
+            Move-ScpItem
+
+        .LINK
+            Copy-ScpItem
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -46,13 +71,20 @@
     {
         Assert-ScpSession $Session
         Assert-ScpLeafName $NewName
-        $source = Format-StringPath $RemotePath
+        $source = Resolve-ScpRemotePath $RemotePath
         $parent = [WinSCP.RemotePath]::GetDirectoryName($source)
         $destination = [WinSCP.RemotePath]::Combine($parent, $NewName)
 
         if ($PSCmdlet.ShouldProcess("$source -> $destination", 'Rename remote item'))
         {
-            Invoke-ScpRelocation -Session $Session -RemotePath $source -Destination $destination -ExactDestination -Force:$Force -PassThru:$PassThru
+            try
+            {
+                Invoke-ScpRelocation -Session $Session -RemotePath $source -Destination $destination -ExactDestination -Force:$Force -PassThru:$PassThru
+            }
+            catch
+            {
+                $PSCmdlet.ThrowTerminatingError($_)
+            }
         }
     }
 }

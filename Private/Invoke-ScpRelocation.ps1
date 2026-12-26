@@ -25,8 +25,8 @@
         $ExactDestination
     )
 
-    $source = Format-StringPath $RemotePath
-    $target = Format-StringPath $Destination
+    $source = Resolve-ScpRemotePath $RemotePath
+    $target = Resolve-ScpRemotePath $Destination
     $sourceInfo = $Session.GetFileInfo($source)
 
     if ($Copy -and $sourceInfo.IsDirectory)

@@ -2,7 +2,39 @@
 {
     <#
         .SYNOPSIS
-            Create remote directories. Force creates missing parents.
+            Create one or more remote directories.
+
+        .DESCRIPTION
+            Returns true for an existing directory or after successful creation. An existing file
+            at the requested path reports an error. Supports WhatIf and Confirm; Force permits
+            creation of missing parent directories.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER RemotePath
+            One or more literal remote paths. Use forward slashes; backslashes are not converted.
+
+        .PARAMETER Force
+            Create missing parent directories before creating the requested directory.
+
+        .PARAMETER SuppressOutput
+            Do not emit Boolean success output. Errors are still reported.
+
+        .EXAMPLE
+            New-ScpDirectory -Session $session -RemotePath '/powerscp-test/incoming/reports' -Force -WhatIf
+            Previews creation of a nested directory. Force permits missing parents to be
+            created if the operation is executed.
+
+        .OUTPUTS
+            System.Boolean
+
+        .LINK
+            New-ScpItem
+
+        .LINK
+            Test-ScpPath
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -29,10 +61,8 @@
     {
         Assert-ScpSession $Session
 
-        foreach ($path in $RemotePath)
+        foreach ($path in (Resolve-ScpRemotePath $RemotePath))
         {
-            $path = Format-StringPath $path
-
             try
             {
                 if ($Session.FileExists($path))

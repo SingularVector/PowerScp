@@ -1,5 +1,23 @@
 # PowerScp change history
 
+## Unreleased
+
+- **Update** *Public command help* — Document all 31 exported commands, their parameters, examples, output and relevant safety or compatibility constraints.
+- **Update** *Module and CI scripts* — Improve formatting and comments without changing executable logic; enforce public help coverage in regression tests.
+
+- **Update** *Get-ScpChildItem* — Limit remote directory traversal for positive Depth values, retain WinSCP wildcard matching, and warn when child listings fail.
+- **Update** *Send-ScpItem* — Prepare the shared destination once per approved upload batch and session; skip uploads when required directory creation is declined.
+- **Update** *New-ScpSessionOptions* — Separate authentication, protocol settings and raw/S3 configuration into private helpers while retaining the public parameters and option precedence.
+
+- **Fix** *Remote path handling* — Reject ambiguous backslash-containing paths rather than silently changing the remote target. Breaking change: explicitly call `Format-StringPath` to convert legacy separators.
+- **Fix** *Send-ScpItem* — Reject duplicate destination names across upload modes and overlapping local sources when source removal is enabled.
+- **Fix** *Send-ScpItem* — Reject explicitly empty destination filenames.
+- **Fix** *Receive-ScpItem* — Reject explicitly empty destination filenames and stop on failed source metadata checks.
+- **Fix** *Transfer, removal, relocation, content and remote command operations* — Stop the invocation on operation failures rather than continuing through a batch or emitting a failed result as successful output.
+- **Fix** *New-ScpSessionOptions* — Preserve an explicitly selected non-bypass host-key policy; reject contradictory security switches and passphrase settings.
+- **Fix** *Get-HostFingerPrint* — Reject mixed credential representations before scanning.
+- **Update** *Regression tests and documentation* — Cover safety checks and default error handling; document compatibility changes.
+
 ## 1.2.1 - 2026-10-05
 
 - Split public commands and private helpers into individual files, preserving the command interface and session lifecycle.

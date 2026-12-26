@@ -2,17 +2,48 @@
 {
     <#
         .SYNOPSIS
-            Move remote items; Force permits replacement of existing files and PassThru returns metadata.
+            Move remote items to another remote path.
 
         .DESCRIPTION
-            An existing destination directory receives the source's original name. Multiple
-            sources require an existing destination directory. Force replaces files only;
-            the previous target is preserved for restoration if replacement fails. A partial
-            target prevents automatic restoration; the error reports the retained backup.
+            Moves files or directories on the remote server. An existing destination directory
+            receives the original source name. Multiple sources require an existing destination
+            directory. Force replaces files only, requiring rename and delete permissions for
+            backup recovery. The operation is not atomic and does not lock out other clients. If
+            replacement fails, restoration occurs only when the target is absent; otherwise the
+            backup is retained. Supports WhatIf and Confirm.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER RemotePath
+            One or more literal remote paths. Use forward slashes; backslashes are not converted.
+
+        .PARAMETER Destination
+            Exact destination path or existing destination directory. Multiple sources require an
+            existing directory.
+
+        .PARAMETER Force
+            Allow replacing an existing file. The previous target is saved under a unique sibling
+            backup name and restored on failure when safe. Directories cannot be replaced; the
+            operation is not atomic. A retained backup path is reported if recovery or cleanup
+            fails.
+
+        .PARAMETER PassThru
+            Return metadata for the resulting remote item.
 
         .EXAMPLE
-            Move-ScpItem -Session $session -RemotePath '/incoming/report.csv' -Destination '/archive' -PassThru
-            Moves a file into an existing archive directory and returns metadata.
+            Move-ScpItem -Session $session -RemotePath '/powerscp-test/report.csv' -Destination '/powerscp-test/archive' -WhatIf
+            Previews a remote move into an existing archive directory.
+
+        .OUTPUTS
+            WinSCP.RemoteFileInfo when PassThru is set; otherwise no output.
+
+        .LINK
+            Rename-ScpItem
+
+        .LINK
+            Get-ScpItemType
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -43,16 +74,25 @@
     {
         Assert-ScpSession $Session
 
-        foreach ($path in $RemotePath)
+        $Destination = Resolve-ScpRemotePath $Destination
+
+        foreach ($path in (Resolve-ScpRemotePath $RemotePath))
         {
             if ($PSCmdlet.ShouldProcess("$path -> $Destination", 'Move remote item'))
             {
-                if ($RemotePath.Count -gt 1 -and (!$Session.FileExists($Destination) -or !$Session.GetFileInfo($Destination).IsDirectory))
+                try
                 {
-                    throw 'Multiple source items require an existing destination directory.'
-                }
+                    if ($RemotePath.Count -gt 1 -and (!$Session.FileExists($Destination) -or !$Session.GetFileInfo($Destination).IsDirectory))
+                    {
+                        throw 'Multiple source items require an existing destination directory.'
+                    }
 
-                Invoke-ScpRelocation -Session $Session -RemotePath $path -Destination $Destination -Copy:$false -Force:$Force -PassThru:$PassThru
+                    Invoke-ScpRelocation -Session $Session -RemotePath $path -Destination $Destination -Copy:$false -Force:$Force -PassThru:$PassThru
+                }
+                catch
+                {
+                    $PSCmdlet.ThrowTerminatingError($_)
+                }
             }
         }
     }

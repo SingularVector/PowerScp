@@ -2,10 +2,61 @@
 {
     <#
         .SYNOPSIS
-            List remote directory contents, with optional recursion and file filtering.
+            List remote directory contents with optional recursion and name filtering.
+
+        .DESCRIPTION
+            Enumerates remote file metadata. Positive Depth values limit traversal; a directory at
+            the boundary can be returned without opening it. Bounded traversal warns when a child
+            directory cannot be read. An unreadable starting directory reports an error.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER RemotePath
+            One or more starting directories. Defaults to the session current directory (.). Use
+            forward slashes.
+
+        .PARAMETER Filter
+            WinSCP Windows-style wildcard applied to names. Defaults to *. Brackets are literal
+            characters.
+
+        .PARAMETER Recurse
+            Include subdirectories. Without this switch only immediate children are listed.
 
         .PARAMETER Depth
-            Maximum subdirectory levels. Zero means unlimited when Recurse is set.
+            Maximum subdirectory levels to visit with Recurse. Immediate children are at depth
+            zero; zero means unlimited. Positive values prevent listing deeper directories.
+
+        .PARAMETER FilesOnly
+            Return only files and other non-directory entries. Cannot be combined with
+            DirectoriesOnly.
+
+        .PARAMETER DirectoriesOnly
+            Return only directories. Cannot be combined with FilesOnly.
+
+        .PARAMETER Name
+            Return item names instead of WinSCP.RemoteFileInfo objects.
+
+        .EXAMPLE
+            Get-ScpChildItem -Session $session -RemotePath '/incoming' -Filter '*.csv' -FilesOnly
+            Lists CSV files directly under /incoming.
+
+        .EXAMPLE
+            Get-ScpChildItem -Session $session -RemotePath '/incoming' -Recurse -Depth 1 -Name
+            Returns names from the starting directory and its immediate subdirectories.
+
+        .OUTPUTS
+            WinSCP.RemoteFileInfo or System.String
+
+        .LINK
+            Get-ScpItem
+
+        .LINK
+            Get-ScpItemType
+
+        .LINK
+            https://winscp.net/eng/docs/library_session_enumerateremotefiles
     #>
 
     [CmdletBinding()]
@@ -56,56 +107,51 @@
             throw 'Depth requires Recurse.'
         }
 
-        foreach ($path in $RemotePath)
+        $options = [WinSCP.EnumerationOptions]::None
+
+        if ($Recurse)
         {
-            $path = Format-StringPath $path
-            $options = [WinSCP.EnumerationOptions]::None
+            $options = $options -bor [WinSCP.EnumerationOptions]::AllDirectories
+        }
 
-            if ($Recurse)
-            {
-                $options = $options -bor [WinSCP.EnumerationOptions]::AllDirectories
-            }
+        if (!$FilesOnly)
+        {
+            $options = $options -bor [WinSCP.EnumerationOptions]::MatchDirectories
+        }
 
-            if (!$FilesOnly)
-            {
-                $options = $options -bor [WinSCP.EnumerationOptions]::MatchDirectories
-            }
+        # A positive depth requires bounded traversal. Unlimited enumeration can
+        # continue to use WinSCP's native filtering and recursion.
+        if ($Depth -gt 0)
+        {
+            $matcher = New-ScpEnumerationMatcher -Filter $Filter
+        }
 
-            if ($Recurse -and $Depth -gt 0)
-            {
-                $root = $Session.GetFileInfo($path).FullName.TrimEnd('/') + '/'
-            }
-
-            foreach ($item in $Session.EnumerateRemoteFiles($path, $Filter, $options))
-            {
-                if ($FilesOnly -and $item.IsDirectory)
+        foreach ($path in (Resolve-ScpRemotePath $RemotePath))
+        {
+            # Stream both enumeration paths into the same output filter.
+            & {
+                if ($Depth -gt 0)
                 {
-                    continue
-                }
-
-                if ($DirectoriesOnly -and !$item.IsDirectory)
-                {
-                    continue
-                }
-
-                if ($Recurse -and $Depth -gt 0)
-                {
-                    # Count parent segments relative to the root; immediate children have depth zero.
-                    $relative = $item.FullName.Substring($root.Length)
-
-                    if (($relative.Trim('/').Split('/').Length - 1) -gt $Depth)
-                    {
-                        continue
-                    }
-                }
-
-                if ($Name)
-                {
-                    $item.Name
+                    Get-ScpBoundedRemoteItem -Session $Session -Path $path -RemainingDepth $Depth -Matcher $matcher
                 }
                 else
                 {
-                    $item
+                    $Session.EnumerateRemoteFiles($path, $Filter, $options)
+                }
+            } | ForEach-Object {
+                $item = $_
+
+                if ((!$FilesOnly -or !$item.IsDirectory) -and
+                    (!$DirectoriesOnly -or $item.IsDirectory))
+                {
+                    if ($Name)
+                    {
+                        $item.Name
+                    }
+                    else
+                    {
+                        $item
+                    }
                 }
             }
         }

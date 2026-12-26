@@ -2,31 +2,85 @@
 {
     <#
         .SYNOPSIS
-            Upload literal local files or directories to a remote destination directory.
-
-        .PARAMETER TransferFilesOnly
-            Flatten all files from a local directory tree into the destination. Duplicate names are rejected.
-
-        .PARAMETER Remove
-            Delete local source files after a successful transfer. Disabled by default.
+            Upload literal local files or directories to a remote directory.
 
         .DESCRIPTION
-            Local paths are literal. RemotePath is a directory; missing parents are created.
-            Source removal is opt-in. Failed operations terminate. WhatIf prevents both
-            transfer and remote directory creation. TransferFilesOnly flattens directory
-            trees and rejects duplicate names before transferring.
+            Normal uploads retain directory structure. A batch checks or creates its remote
+            destination once, after an upload is approved. Duplicate destination names, including
+            case-only differences, are rejected before transferring; overlapping source
+            directories are rejected if Remove is enabled. Existing files can be overwritten by
+            default. Failed transfers terminate the invocation; earlier successful transfers are
+            not rolled back. WhatIf prevents both transfer and remote directory creation.
+
+        .PARAMETER LocalPath
+            One or more literal local filesystem paths. Directories are transferred recursively.
+
+        .PARAMETER RemotePath
+            Destination directory on the remote server. Use forward slashes; missing parents are
+            created.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER TransferOptions
+            A reusable WinSCP.TransferOptions object, for example from New-ScpTransferOptions.
+            Omit it to use the module defaults. Cannot be combined with individual runtime
+            transfer settings.
+
+        .PARAMETER SpeedLimit
+            Maximum transfer speed in KB/s. Zero (default) means unlimited.
+
+        .PARAMETER FileMask
+            WinSCP transfer file mask used to include or exclude files. This is separate from the
+            source path.
+
+        .PARAMETER Permissions
+            Unix octal upload permissions, such as 644, 755 or 0755. Requires server support.
+
+        .PARAMETER OverWriteMode
+            Overwrite (default) replaces existing files. Resume continues a smaller partial file;
+            Append adds to an existing file. Resume and Append require protocol support.
+
+        .PARAMETER PreserveTimeStamp
+            Preserve the source modification time on the destination where supported. Defaults to
+            true.
+
+        .PARAMETER TransferMode
+            Binary (default) preserves bytes. Ascii performs text conversion; Text is an alias for
+            Ascii. Automatic selects a mode based on the file extension.
+
+        .PARAMETER TransferFilesOnly
+            Flatten a local directory tree into the destination; hidden files are not included by
+            default. Duplicate names are rejected.
+
+        .PARAMETER Remove
+            Delete local source files after successful transfer. Disabled by default; not a
+            batch-wide atomic move.
 
         .PARAMETER DestinationFileName
-            Renames a single local file during upload. Supply the destination directory
-            separately through RemotePath. Cannot be combined with TransferFilesOnly.
+            Rename one local file during upload. Cannot be combined with TransferFilesOnly; supply
+            a leaf name, not a directory path.
 
         .EXAMPLE
-            Send-ScpItem -Session $session -LocalPath './report[1].csv' -RemotePath '/incoming' -WhatIf
-            Previews an upload without interpreting brackets as a local wildcard.
+            Send-ScpItem -Session $session -LocalPath './report[1].csv' -RemotePath '/powerscp-test' -WhatIf
+            Previews an upload without treating brackets as a local wildcard.
 
         .EXAMPLE
-            Send-ScpItem -Session $session -LocalPath './report.csv' -RemotePath '/incoming' -DestinationFileName 'ready.csv'
-            Uploads one file under a new remote name, retaining the local source.
+            Send-ScpItem -Session $session -LocalPath './report.csv' -RemotePath '/powerscp-test' -DestinationFileName 'ready.csv'
+            Uploads one test file under a new name, keeping the local source.
+
+        .OUTPUTS
+            WinSCP.TransferOperationResult
+
+        .LINK
+            Receive-ScpItem
+
+        .LINK
+            New-ScpTransferOptions
+
+        .LINK
+            https://winscp.net/eng/docs/library_session_putfiles
     #>
 
     [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'RuntimeTransferOptions')]
@@ -86,6 +140,7 @@
         [switch]
         $Remove,
 
+        [ValidateNotNullOrEmpty()]
         [string]
         $DestinationFileName
     )
@@ -94,7 +149,7 @@
     {
         Assert-ScpSession $Session
         $options = Resolve-ScpTransferOption $PSBoundParameters
-        $destination = (Format-StringPath $RemotePath).TrimEnd('/') + '/'
+        $destination = (Resolve-ScpRemotePath $RemotePath).TrimEnd('/') + '/'
         $sources = @(foreach ($path in $LocalPath)
             {
                 $item = Get-Item -LiteralPath $path -ErrorAction Stop
@@ -130,34 +185,70 @@
             $target = $destination
         }
 
-        # Flattening removes parent directories, so detect filename collisions before any upload.
-        if ($TransferFilesOnly)
-        {
-            $duplicates = $sources | Group-Object Name | Where-Object Count -GT 1
+        # All top-level sources share one destination directory, including non-flattened uploads.
+        # Compare names conservatively for servers with case-insensitive filesystems.
+        $duplicates = $sources | Group-Object Name | Where-Object Count -GT 1
 
-            if ($duplicates)
+        if ($duplicates)
+        {
+            throw 'Upload would overwrite duplicate filenames in the destination.'
+        }
+
+        # Removing a directory source can invalidate another requested source inside it.
+        if ($Remove)
+        {
+            foreach ($directory in $sources | Where-Object PSIsContainer)
             {
-                throw 'TransferFilesOnly would overwrite duplicate filenames in the flattened destination.'
+                $prefix = $directory.FullName.TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+
+                foreach ($item in $sources)
+                {
+                    if ($item.FullName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase))
+                    {
+                        throw 'Remove cannot be used with overlapping local source directories and files.'
+                    }
+                }
             }
         }
 
+        $action = 'Upload'
+
+        if ($Remove)
+        {
+            $action = 'Upload and remove local source'
+        }
+
+        # Check/create the shared destination once per session and batch, only
+        # after an upload has been approved.
+        $destinationReady = $false
+
         foreach ($item in $sources)
         {
-            $action = 'Upload'
-
-            if ($Remove)
-            {
-                $action = 'Upload and remove local source'
-            }
-
             if ($PSCmdlet.ShouldProcess("$($item.FullName) -> $target", $action))
             {
-                New-ScpDirectory -Session $Session -RemotePath $destination -Force -SuppressOutput -ErrorAction Stop
-                $result = $Session.PutFiles([WinSCP.RemotePath]::EscapeFileMask($item.FullName), $target, [bool]$Remove, $options)
+                try
+                {
+                    if (!$destinationReady)
+                    {
+                        $destinationReady = New-ScpDirectory -Session $Session -RemotePath $destination -Force -ErrorAction Stop
 
-                # WinSCP records transfer failures in the result; raise them before returning it.
-                $result.Check()
-                $result
+                        # Directory creation may have been declined through ShouldProcess.
+                        if (!$destinationReady)
+                        {
+                            continue
+                        }
+                    }
+
+                    $result = $Session.PutFiles([WinSCP.RemotePath]::EscapeFileMask($item.FullName), $target, [bool]$Remove, $options)
+
+                    # WinSCP records transfer failures in the result; raise them before returning it.
+                    $result.Check()
+                    $result
+                }
+                catch
+                {
+                    $PSCmdlet.ThrowTerminatingError($_)
+                }
             }
         }
     }

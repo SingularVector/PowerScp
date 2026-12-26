@@ -25,7 +25,15 @@ The abandoned staging upload prototype is implemented in the main module. Added 
 
 ## Validation limits
 
-Local validation uses PowerShell 7.6.6 on macOS with Pester 5.7.1 and real WinSCP assemblies. Session method tests use simulated sessions because WinSCP requires Windows and its Session class is sealed. Windows 5.1/7 CI is provided but has not been executed in this workspace. No remote credentials or server were provided, so live SFTP, SCP, FTP/FTPS, WebDAV and S3 tests remain required before declaring production compatibility. Recursive Depth limits output, not server traversal. Copy and shell execution depend on server capabilities.
+Local validation uses PowerShell 7.6.6 on macOS with Pester 5.7.1 and real WinSCP assemblies. Session method tests use simulated sessions because WinSCP requires Windows and its Session class is sealed. Windows 5.1/7 CI is provided but has not been executed in this workspace. No remote credentials or server were provided, so live SFTP, SCP, FTP/FTPS, WebDAV and S3 tests remain required before declaring production compatibility. The original depth implementation filtered output only; the unreleased bounded enumerator now avoids opening directories beyond the requested depth. Copy and shell execution depend on server capabilities.
+
+## Unreleased performance and maintainability changes
+
+- Bounded remote enumeration requests immediate entries once per visited directory, so nonmatching directories can still be searched for matching files. The positive depth limit prevents deeper listings; unlimited recursion continues to use WinSCP directly.
+- Uploads check or create the shared destination once per approved batch and session. This avoids redundant network requests; it is not a cache across invocations or connections.
+- Session option construction separates authentication, protocol settings and raw/S3 settings. Public parameter declarations and the existing option-precedence rules remain in place.
+
+Regression tests count remote calls using session doubles, compare the bounded wildcard matcher against the pinned WinSCP assembly, and exercise the real assembly's connection options without opening a connection. These checks do not measure throughput or network latency. The live SFTP suite also checks bounded and unlimited enumeration.
 
 ## Upstream references
 
@@ -34,3 +42,4 @@ Local validation uses PowerShell 7.6.6 on macOS with Pester 5.7.1 and real WinSC
 - [WinSCP stable downloads](https://winscp.net/eng/downloads.php)
 - [WinSCP PutFiles contract](https://winscp.net/eng/docs/library_session_putfiles)
 - [WinSCP synchronization contract](https://winscp.net/eng/docs/library_session_synchronizedirectories)
+- [WinSCP enumeration contract](https://winscp.net/eng/docs/library_session_enumerateremotefiles)

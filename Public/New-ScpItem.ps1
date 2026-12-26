@@ -2,19 +2,47 @@
 {
     <#
         .SYNOPSIS
-            Create a remote directory or a file containing UTF-8 text.
+            Create a remote directory or a UTF-8 text file.
 
         .DESCRIPTION
-            Existing files require Force before replacement. Missing parents are created
-            for directories with Force. File parents must already exist.
+            Creates files using UTF-8 without a BOM. An existing file requires Force before
+            replacement. Directory destinations cannot be replaced with files. File parents must
+            already exist; Force creates missing parents when creating directories. Supports
+            WhatIf and Confirm.
+
+        .PARAMETER Session
+            An open WinSCP session, normally returned by New-ScpSession. Accepts sessions through
+            the pipeline.
+
+        .PARAMETER RemotePath
+            One or more literal remote paths. Use forward slashes; backslashes are not converted.
+
+        .PARAMETER ItemType
+            File (default) or Directory.
+
+        .PARAMETER Value
+            Initial text for a file; defaults to an empty string. Not valid for a directory.
+
+        .PARAMETER Force
+            Allow replacing existing files or creating missing directory parents. Does not allow a
+            file to replace a directory.
 
         .PARAMETER TransferOptions
-            Content writes require Binary transfer mode, Overwrite mode and no FileMask.
-            These constraints prevent text conversion and accidental filtering.
+            Requires Binary transfer mode, Overwrite mode and no FileMask. These constraints avoid
+            text conversion and accidental filtering. Applies to file creation only.
 
         .EXAMPLE
-            New-ScpItem -Session $session -RemotePath '/incoming/ready.flag'
-            Creates an empty remote file. An existing file requires Force.
+            New-ScpItem -Session $session -RemotePath '/powerscp-test/ready.flag'
+            Creates an empty remote test file. An existing file requires Force.
+
+        .OUTPUTS
+            WinSCP.RemoteFileInfo
+
+        .LINK
+            New-ScpDirectory
+
+        .LINK
+            Set-ScpContent
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -48,42 +76,47 @@
     {
         Assert-ScpSession $Session
 
-        foreach ($path in $RemotePath)
+        foreach ($path in (Resolve-ScpRemotePath $RemotePath))
         {
-            $path = Format-StringPath $path
-
             if ($PSCmdlet.ShouldProcess($path, "Create remote $ItemType"))
             {
-                if ($ItemType -eq 'Directory')
+                try
                 {
-                    if ($PSBoundParameters.ContainsKey('Value'))
+                    if ($ItemType -eq 'Directory')
                     {
-                        throw 'Value applies to files only.'
-                    }
-
-                    New-ScpDirectory -Session $Session -RemotePath $path -Force:$Force -SuppressOutput -ErrorAction Stop
-                }
-                else
-                {
-                    if ($Session.FileExists($path))
-                    {
-                        if (!$Force)
+                        if ($PSBoundParameters.ContainsKey('Value'))
                         {
-                            throw "Remote item already exists: $path. Use Force to replace it."
+                            throw 'Value applies to files only.'
                         }
 
-                        if ($Session.GetFileInfo($path).IsDirectory)
+                        New-ScpDirectory -Session $Session -RemotePath $path -Force:$Force -SuppressOutput -ErrorAction Stop
+                    }
+                    else
+                    {
+                        if ($Session.FileExists($path))
                         {
-                            throw 'Cannot replace a directory with a file.'
+                            if (!$Force)
+                            {
+                                throw "Remote item already exists: $path. Use Force to replace it."
+                            }
+
+                            if ($Session.GetFileInfo($path).IsDirectory)
+                            {
+                                throw 'Cannot replace a directory with a file.'
+                            }
                         }
+
+                        $options = Resolve-ScpContentTransferOption $TransferOptions
+
+                        Write-ScpByte -Session $Session -RemotePath $path -Bytes ([Text.UTF8Encoding]::new($false).GetBytes($Value)) -TransferOptions $options | Out-Null
                     }
 
-                    $options = Resolve-ScpContentTransferOption $TransferOptions
-
-                    Write-ScpByte -Session $Session -RemotePath $path -Bytes ([Text.UTF8Encoding]::new($false).GetBytes($Value)) -TransferOptions $options | Out-Null
+                    $Session.GetFileInfo($path)
                 }
-
-                $Session.GetFileInfo($path)
+                catch
+                {
+                    $PSCmdlet.ThrowTerminatingError($_)
+                }
             }
         }
     }

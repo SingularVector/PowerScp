@@ -1,11 +1,21 @@
 #Requires -Version 5.1
 <#
+.NOTES
+===========================================================================
+Created on:     2026-11-25
+Last Modified:  2026-12-26
+Created by:     Daniele Catanesi
+Filename:       Invoke-CiTests.ps1
+===========================================================================
+
 .SYNOPSIS
     Installs the pinned test dependencies and runs the offline CI checks.
+
 .DESCRIPTION
     Shared by the Windows PowerShell 5.1 and PowerShell 7 workflow steps so
     both shells run the same analyzer and regression suite.
 #>
+
 [CmdletBinding()]
 param()
 

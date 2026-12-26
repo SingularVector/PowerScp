@@ -2,10 +2,75 @@
 {
     <#
         .SYNOPSIS
-            Create Unix permissions from octal, numeric or symbolic notation, or individual flags.
+            Create a reusable Unix permission object.
+
+        .DESCRIPTION
+            Builds permission options in memory from octal, decimal, symbolic or individual flag
+            values. The flag parameter set starts with zero permissions. Pass the object to
+            New-ScpTransferOptions; this command does not change remote file permissions by
+            itself.
+
+        .PARAMETER Octal
+            Unix permissions in three or four octal digits, such as 640 or 0755.
 
         .PARAMETER Numeric
-            Decimal bitmask, for example 420 for octal 644.
+            Decimal permission bitmask from 0 to 4095. For example, decimal 420 represents octal
+            644.
+
+        .PARAMETER Text
+            Symbolic permission string, such as rw-r--r--.
+
+        .PARAMETER UserRead
+            Enable read permission for the owner.
+
+        .PARAMETER UserWrite
+            Enable write permission for the owner.
+
+        .PARAMETER UserExecute
+            Enable execute permission for the owner.
+
+        .PARAMETER GroupRead
+            Enable read permission for the group.
+
+        .PARAMETER GroupWrite
+            Enable write permission for the group.
+
+        .PARAMETER GroupExecute
+            Enable execute permission for the group.
+
+        .PARAMETER OtherRead
+            Enable read permission for other users.
+
+        .PARAMETER OtherWrite
+            Enable write permission for other users.
+
+        .PARAMETER OtherExecute
+            Enable execute permission for other users.
+
+        .PARAMETER SetUid
+            Set the set-user-ID permission bit.
+
+        .PARAMETER SetGid
+            Set the set-group-ID permission bit.
+
+        .PARAMETER Sticky
+            Set the sticky permission bit.
+
+        .EXAMPLE
+            $permissions = New-ScpItemPermission -Octal 640
+            $options = New-ScpTransferOptions -FilePermissions $permissions
+            Builds upload settings with read/write permission for the owner and read permission
+            for the group.
+
+        .EXAMPLE
+            New-ScpItemPermission -UserRead -UserWrite -GroupRead
+            Creates the equivalent permissions through individual switches.
+
+        .OUTPUTS
+            WinSCP.FilePermissions
+
+        .LINK
+            New-ScpTransferOptions
     #>
 
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Constructs an in-memory options or unopened session object; public mutations implement ShouldProcess.')]

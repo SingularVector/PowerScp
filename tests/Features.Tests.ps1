@@ -1,6 +1,38 @@
 ﻿BeforeDiscovery { Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'PowerScp.psd1') -Force }
 BeforeAll { Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'PowerScp.psd1') -Force }
 Describe 'Reusable settings and protocol support' {
+    It 'matches the bundled WinSCP wildcard implementation for bounded listings' {
+        # Reflection is test-only: production does not call private .NET methods.
+        $native = [WinSCP.Session].GetMethod('MaskToRegex', [Reflection.BindingFlags]'NonPublic,Static')
+        $patterns = @('', '*', '*.*', '*.txt', '[1]?.txt', 'a[bc]', 'a+b', 'name with space', 'a\b*')
+        $names = @('README', 'a.txt', 'B.TXT', '[1]a.txt', '1a.txt', 'a[bc]', 'ab', 'a+b', 'name with space', 'a\bc')
+
+        foreach ($pattern in $patterns)
+        {
+            $expected = $native.Invoke($null, [object[]]@($pattern))
+            $actual = & (Get-Module PowerScp) {
+                param($mask)
+                New-ScpEnumerationMatcher -Filter $mask
+            } $pattern
+
+            foreach ($name in $names)
+            {
+                $actual.IsMatch($name) | Should -Be ($expected.IsMatch($name))
+            }
+        }
+    }
+
+    It 'preserves URL defaults and explicitly supplied overrides after splitting session options' {
+        $credential = [pscredential]::new('override', (ConvertTo-SecureString 'test' -AsPlainText -Force))
+        $options = New-ScpSessionOptions -SessionUrl 'ftpes://alice@example.org:2121/' -Credentials $credential -ServerPort 2021 -FtpMode Active
+
+        $options.UserName | Should -Be 'override'
+        $options.SecurePassword.Length | Should -Be 4
+        $options.PortNumber | Should -Be 2021
+        $options.FtpMode.ToString() | Should -Be 'Active'
+        $options.FtpSecure.ToString() | Should -Be 'Explicit'
+    }
+
     It 'keeps S3 encrypted for AWS and custom endpoints' {
         $aws = New-ScpSessionOptions -Protocol S3 -S3Bucket backups -S3CredentialsFromEnvironment
         $aws.HostName | Should -Be s3.amazonaws.com
@@ -57,6 +89,42 @@ Describe 'Reusable settings and protocol support' {
         { New-ScpSessionOptions -Protocol Sftp } | Should -Throw '*SshHostKeyFingerprint*'
         { New-ScpSessionOptions -Protocol Sftp -NoSshKeyCheck -SshHostKeyPolicy Check } | Should -Throw '*conflicts*'
     }
+    It 'honors an explicit non-bypass host-key policy and rejects a conflicting bypass' {
+        $options = New-ScpSessionOptions -Protocol Sftp -SshHostKeyPolicy AcceptNew -NoSshKeyCheck:$false
+        $options.SshHostKeyPolicy.ToString() | Should -Be AcceptNew
+
+        { New-ScpSessionOptions -Protocol Sftp -SshHostKeyPolicy GiveUpSecurityAndAcceptAny -NoSshKeyCheck:$false } |
+            Should -Throw '*conflicts*'
+    }
+
+    It 'requires a key or client certificate for either passphrase representation' {
+        $passphrase = ConvertTo-SecureString 'test' -AsPlainText -Force
+
+        { New-ScpSessionOptions -Protocol Sftp -SshHostKeyPolicy AcceptNew -SecurePrivateKeyPassphrase $passphrase } |
+            Should -Throw '*requires SshKeyPath or TlsClientCertificatePath*'
+        { New-ScpSessionOptions -Protocol Sftp -SshHostKeyPolicy AcceptNew -SshKeyPassword 'test' } |
+            Should -Throw '*requires SshKeyPath or TlsClientCertificatePath*'
+        { New-ScpSessionOptions -Protocol Sftp -SshHostKeyPolicy AcceptNew -NoSSHKeyPassword -SecurePrivateKeyPassphrase $passphrase } |
+            Should -Throw '*conflicts*'
+
+        $keyPath = Join-Path $TestDrive 'test.ppk'
+        Set-Content -LiteralPath $keyPath -Value 'placeholder'
+        $options = New-ScpSessionOptions -Protocol Sftp -SshHostKeyPolicy AcceptNew -SshKeyPath $keyPath -SecurePrivateKeyPassphrase $passphrase
+        $options.SecurePrivateKeyPassphrase.Length | Should -Be 4
+
+        $certPath = Join-Path $TestDrive 'test.pfx'
+        Set-Content -LiteralPath $certPath -Value 'placeholder'
+        $options = New-ScpSessionOptions -Protocol Ftp -FtpSecure Explicit -TlsClientCertificatePath $certPath -SecurePrivateKeyPassphrase $passphrase
+        $options.SecurePrivateKeyPassphrase.Length | Should -Be 4
+        $options.TlsClientCertificatePath | Should -Be $certPath
+    }
+
+    It 'rejects mixed credentials in fingerprint scans before opening a session' {
+        $credential = [pscredential]::new('alice', (ConvertTo-SecureString 'test' -AsPlainText -Force))
+        { Get-HostFingerPrint -RemoteHost example.org -Credentials $credential -UserName bob } |
+            Should -Throw '*not both*'
+    }
+
     It 'builds equivalent permission objects from supported representations' {
         (New-ScpItemPermission -Octal 644).Numeric | Should -Be 420
         (New-ScpItemPermission -Numeric 420).Octal | Should -Be '644'

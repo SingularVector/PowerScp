@@ -45,10 +45,20 @@ Describe 'Live SFTP transfers' -Tag Integration -Skip:(!$enabled) {
         $tree=New-Item -ItemType Directory -Path (Join-Path $local tree)
         $child=New-Item -ItemType Directory -Path (Join-Path $tree.FullName child)
         [IO.File]::WriteAllText((Join-Path $child.FullName file.txt),'contents')
+        $deeper = New-Item -ItemType Directory -Path (Join-Path $child.FullName 'deeper')
+        [IO.File]::WriteAllText((Join-Path $deeper.FullName 'deep.txt'), 'deeper contents')
+
         Send-ScpItem -Session $session -LocalPath $tree.FullName -RemotePath $remote -WhatIf
         Test-ScpPath -Session $session -RemotePath "$remote/tree" | Should -BeFalse
         Send-ScpItem -Session $session -LocalPath $tree.FullName -RemotePath $remote | Out-Null
         Test-ScpPath -Session $session -RemotePath "$remote/tree/child/file.txt" | Should -BeTrue
+
+        $bounded = @(Get-ScpChildItem -Session $session -RemotePath "$remote/tree" -Recurse -Depth 1 -FilesOnly -Filter '*.txt' -Name)
+        $bounded | Should -Be 'file.txt'
+
+        $all = @(Get-ScpChildItem -Session $session -RemotePath "$remote/tree" -Recurse -FilesOnly -Filter '*.txt' -Name)
+        @($all | Sort-Object) | Should -Be @('deep.txt', 'file.txt')
+
         [IO.File]::WriteAllText((Join-Path $tree.FullName new.txt),'new')
         @(Compare-ScpDirectory -Session $session -LocalPath $tree.FullName -RemotePath "$remote/tree").Count | Should -BeGreaterThan 0
         Sync-ScpDirectory -Session $session -LocalPath $tree.FullName -RemotePath "$remote/tree" -WhatIf

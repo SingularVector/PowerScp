@@ -10,6 +10,32 @@ Describe 'Public module contract' {
         @(Get-Command -Module PowerScp).Count | Should -Be 31
         Get-Command Assert-ScpSession -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
     }
+    It 'provides a description and example for every exported command and parameter' {
+        foreach ($command in (Get-Command -Module PowerScp))
+        {
+            $help = Get-Help $command.Name -Full
+            $help.Synopsis | Should -Not -BeNullOrEmpty -Because "$($command.Name) needs a synopsis"
+            $help.Description.Text | Should -Not -BeNullOrEmpty -Because "$($command.Name) needs a description"
+            $help.examples.example | Should -Not -BeNullOrEmpty -Because "$($command.Name) needs a usage example"
+
+            $ast = $command.ScriptBlock.Ast
+
+            if ($ast -is [System.Management.Automation.Language.FunctionDefinitionAst])
+            {
+                $ast = $ast.Body
+            }
+
+            foreach ($parameter in $ast.ParamBlock.Parameters)
+            {
+                $name = $parameter.Name.VariablePath.UserPath
+                $entry = @($help.parameters.parameter | Where-Object Name -EQ $name)
+
+                $entry.Count | Should -Be 1 -Because "$($command.Name) must document $name"
+                $entry[0].Description.Text | Should -Not -BeNullOrEmpty -Because "$($command.Name) needs help for $name"
+            }
+        }
+    }
+
     It 'applies all transfer settings simultaneously' {
         $options = New-ScpTransferOptions -Permissions '0755' -SpeedLimit 1024 -FileMask '*.txt' -OverWriteMode Resume -PreserveTimeStamp $false -TransferMode Text
         $options.FilePermissions.Octal | Should -Be '755'
@@ -101,7 +127,7 @@ Describe 'Transfer and enumeration regressions' {
         $adapter = New-PowerScpTestAdapter -SourceRoot $root -Destination (Join-Path $TestDrive 'PowerScpHarness') -Name 'PowerScpHarness'
         Import-Module $adapter -Force
         function New-FakeSession {
-            $fake = [pscustomobject]@{ Opened=$true; Calls=[collections.generic.list[object]]::new(); Items=@(); Exists=$true; Fail=$false }
+            $fake = [pscustomobject]@{ Opened=$true; Calls=[collections.generic.list[object]]::new(); Items=@(); Directories=@{}; ListingErrors=@{}; Exists=$true; Fail=$false }
             $fake | Add-Member ScriptMethod FileExists { param($path) $this.Calls.Add(@('Exists',$path)); return $this.Exists }
             $fake | Add-Member ScriptMethod GetFileInfo { param($path) return [pscustomobject]@{IsDirectory=$true;FullName=$path;Name='dir'} }
             $fake | Add-Member ScriptMethod CreateDirectory { param($path) $this.Calls.Add(@('Create',$path)) }
@@ -128,7 +154,28 @@ Describe 'Transfer and enumeration regressions' {
                 return $this.PutFiles($local,$remote,$remove,$options)
             }
             $fake | Add-Member ScriptMethod CalculateFileChecksum { param($algorithm,$path) $this.Calls.Add(@('Hash',$algorithm,$path)); return 'abc123' }
-            $fake | Add-Member ScriptMethod EnumerateRemoteFiles { param($path,$filter,$options) $this.Calls.Add(@('List',$path,$filter,$options)); return $this.Items }
+            $fake | Add-Member ScriptMethod EnumerateRemoteFiles {
+                param($path, $filter, $options)
+
+                $this.Calls.Add(@('List', $path, $filter, $options))
+
+                if ($this.ListingErrors.ContainsKey($path))
+                {
+                    throw $this.ListingErrors[$path]
+                }
+
+                if ($this.Directories.Count)
+                {
+                    if (!$this.Directories.ContainsKey($path))
+                    {
+                        throw "Unexpected directory listing: $path"
+                    }
+
+                    return $this.Directories[$path]
+                }
+
+                return $this.Items
+            }
             return $fake
         }
     }
@@ -147,6 +194,60 @@ Describe 'Transfer and enumeration regressions' {
         $call[4].OverwriteMode.ToString() | Should -Be Resume
         $result.Checked | Should -BeTrue
     }
+    It 'prepares a common upload destination just once for multiple files' {
+        $other = Join-Path $TestDrive 'other.txt'
+        Set-Content -LiteralPath $other -Value 'other'
+
+        $results = @(Send-ScpItem -Session $fake -LocalPath @($local, $other) -RemotePath '/upload')
+
+        @($fake.Calls | Where-Object { $_[0] -eq 'Exists' }).Count | Should -Be 1
+        @($fake.Calls | Where-Object { $_[0] -eq 'Put' }).Count | Should -Be 2
+        $results.Count | Should -Be 2
+        $results[0].Checked | Should -BeTrue
+        $results[1].Checked | Should -BeTrue
+    }
+
+    It 'creates a missing destination only once before uploading the batch' {
+        $other = Join-Path $TestDrive 'other.txt'
+        Set-Content -LiteralPath $other -Value 'other'
+
+        $fake | Add-Member ScriptMethod FileExists -Force {
+            param($path)
+            $this.Calls.Add(@('Exists', $path))
+            return ($path -eq '/')
+        }
+
+        Send-ScpItem -Session $fake -LocalPath @($local, $other) -RemotePath '/upload' | Out-Null
+
+        $creates = @($fake.Calls | Where-Object { $_[0] -eq 'Create' })
+        $creates.Count | Should -Be 1
+        $creates[0][1] | Should -Be '/upload/'
+        @($fake.Calls | Where-Object { $_[0] -eq 'Put' }).Count | Should -Be 2
+    }
+
+    It 'does not upload when destination creation was declined' {
+        Mock New-ScpDirectory -ModuleName PowerScpHarness { }
+
+        Send-ScpItem -Session $fake -LocalPath $local -RemotePath '/upload' | Out-Null
+
+        Should -Invoke New-ScpDirectory -ModuleName PowerScpHarness -Times 1 -Exactly
+        @($fake.Calls | Where-Object { $_[0] -eq 'Put' }).Count | Should -Be 0
+    }
+
+    It 'does not reuse upload destination readiness across pipeline sessions' {
+        $second = New-FakeSession
+        $other = Join-Path $TestDrive 'other.txt'
+        Set-Content -LiteralPath $other -Value 'other'
+
+        @($fake, $second) |
+            Send-ScpItem -LocalPath @($local, $other) -RemotePath '/upload' |
+            Out-Null
+
+        @($fake.Calls | Where-Object { $_[0] -eq 'Exists' }).Count | Should -Be 1
+        @($second.Calls | Where-Object { $_[0] -eq 'Exists' }).Count | Should -Be 1
+        @($second.Calls | Where-Object { $_[0] -eq 'Put' }).Count | Should -Be 2
+    }
+
     It 'performs no remote reads or writes under WhatIf, even when the directory is missing' {
         $fake.Exists=$false
         Send-ScpItem -Session $fake -LocalPath $local -RemotePath '/missing/' -WhatIf
@@ -170,20 +271,211 @@ Describe 'Transfer and enumeration regressions' {
         { Send-ScpItem -Session $fake -LocalPath $folder -RemotePath '/upload' -TransferFilesOnly } | Should -Throw '*duplicate*'
         $fake.Calls.Count | Should -Be 0
     }
-    It 'uses the supplied checksum path and algorithm' {
-        Get-ScpItemCheckSum -Session $fake -ItemName 'dir\file.txt' -HashAlgorithm sha-256 | Should -Be abc123
+    It 'rejects duplicate names in normal uploads before any remote operation' {
+        $folder = Join-Path $TestDrive 'other'
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        $other = Join-Path $folder 'source[1].txt'
+        Set-Content -LiteralPath $other -Value 'other'
+
+        { Send-ScpItem -Session $fake -LocalPath @($local, $other) -RemotePath '/upload' -Remove } |
+            Should -Throw '*duplicate*'
+
+        $fake.Calls.Count | Should -Be 0
+    }
+
+    It 'rejects overlapping directory sources when source removal is requested' {
+        $folder = Join-Path $TestDrive 'tree'
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        $child = Join-Path $folder 'child.txt'
+        Set-Content -LiteralPath $child -Value 'child'
+
+        { Send-ScpItem -Session $fake -LocalPath @($folder, $child) -RemotePath '/upload' -Remove } |
+            Should -Throw '*overlapping*'
+
+        $fake.Calls.Count | Should -Be 0
+    }
+
+    It 'rejects an empty explicit destination filename instead of uploading under the original name' {
+        { Send-ScpItem -Session $fake -LocalPath $local -RemotePath '/upload' -DestinationFileName '' } |
+            Should -Throw
+
+        $fake.Calls.Count | Should -Be 0
+    }
+
+    It 'rejects an empty explicit download name instead of using the original filename' {
+        { Receive-ScpItem -Session $fake -RemotePath '/file.txt' -LocalPath $TestDrive -LiteralPath -DestinationFileName '' } |
+            Should -Throw
+
+        $fake.Calls.Count | Should -Be 0
+    }
+
+    It 'rejects ambiguous remote paths before touching any item in a batch' {
+        { Remove-ScpItem -Session $fake -RemotePath @('/safe.txt', '/data/a\b.txt') -Confirm:$false } |
+            Should -Throw '*forward slashes*'
+        { Send-ScpItem -Session $fake -LocalPath $local -RemotePath '/data\upload' } |
+            Should -Throw '*forward slashes*'
+        { Move-ScpItem -Session $fake -RemotePath '/safe.txt' -Destination '/data\upload' } |
+            Should -Throw '*forward slashes*'
+        { Receive-ScpItem -Session $fake -RemotePath @('/safe.txt', '/data/a\b.txt') -LocalPath $TestDrive -LiteralPath } |
+            Should -Throw '*forward slashes*'
+
+        $fake.Calls.Count | Should -Be 0
+    }
+
+    It 'allows explicit conversion of legacy remote separators' {
+        $path = Format-StringPath 'dir\file.txt'
+        Get-ScpItemCheckSum -Session $fake -ItemName $path | Should -Be abc123
         $fake.Calls[0][2] | Should -Be 'dir/file.txt'
     }
-    It 'retains recursion with FilesOnly and enforces Depth' {
-        $fake.Items=@(
-            [pscustomobject]@{FullName='/root/a.txt';IsDirectory=$false},
-            [pscustomobject]@{FullName='/root/child/b.txt';IsDirectory=$false},
-            [pscustomobject]@{FullName='/root/child/deeper/c.txt';IsDirectory=$false},
-            [pscustomobject]@{FullName='/root/child';IsDirectory=$true}
+
+    It 'stops failed mutation batches without relying on ErrorAction Stop' -TestCases @(
+        @{ Command = 'Send-ScpItem'; Operation = 'Put' }
+        @{ Command = 'Receive-ScpItem'; Operation = 'Put' }
+        @{ Command = 'Remove-ScpItem'; Operation = 'Remove' }
+        @{ Command = 'Invoke-ScpCommand'; Operation = 'Put' }
+    ) {
+        param($Command, $Operation)
+
+        $other = Join-Path $TestDrive 'second.txt'
+        Set-Content -LiteralPath $other -Value 'other'
+
+        # A separate runspace avoids the Pester framework's own try/catch changing
+        # PowerShell's statement-terminating error behavior.
+        $shell = [powershell]::Create()
+
+        try
+        {
+            $null = $shell.AddScript({
+                param($ModulePath, $Factory, $Command, $Operation, $Local, $Other, $Directory)
+
+                $ErrorActionPreference = 'Continue'
+                Import-Module $ModulePath -Force -ErrorAction Stop
+                Set-Item Function:New-FakeSession -Value ([scriptblock]::Create($Factory))
+                $fake = New-FakeSession
+                $fake.Fail = $true
+
+                $results = @(
+                    switch ($Command)
+                    {
+                        'Send-ScpItem' { Send-ScpItem -Session $fake -LocalPath @($Local, $Other) -RemotePath '/upload' }
+                        'Receive-ScpItem' { Receive-ScpItem -Session $fake -RemotePath '/first.txt', '/second.txt' -LocalPath $Directory }
+                        'Remove-ScpItem' { Remove-ScpItem -Session $fake -RemotePath '/first.txt', '/second.txt' -Confirm:$false }
+                        'Invoke-ScpCommand' { Invoke-ScpCommand -Session $fake -Command 'first', 'second' }
+                    }
+                )
+
+                [pscustomobject]@{
+                    Operations = @($fake.Calls | Where-Object { $_[0] -eq $Operation }).Count
+                    Results    = $results.Count
+                }
+            }).AddArgument($adapter).AddArgument(${function:New-FakeSession}.ToString()).AddArgument($Command).AddArgument($Operation).AddArgument($local).AddArgument($other).AddArgument($TestDrive)
+
+            $output = $shell.Invoke()
+            $shell.HadErrors | Should -BeTrue
+            $shell.Streams.Error[0].Exception.Message | Should -Match 'Transfer failed'
+            $output.Count | Should -Be 1
+            $output[0].Operations | Should -Be 1
+            $output[0].Results | Should -Be 0
+        }
+        finally
+        {
+            $shell.Dispose()
+        }
+    }
+
+    It 'uses the supplied checksum path and algorithm' {
+        Get-ScpItemCheckSum -Session $fake -ItemName 'dir/file.txt' -HashAlgorithm sha-256 | Should -Be abc123
+        $fake.Calls[0][2] | Should -Be 'dir/file.txt'
+    }
+    It 'limits actual remote listings and visits nonmatching directories' {
+        $fake.Directories = @{
+            '/root' = @(
+                [pscustomobject]@{ FullName='/root/a.txt'; Name='a.txt'; IsDirectory=$false }
+                [pscustomobject]@{ FullName='/root/child'; Name='child'; IsDirectory=$true }
+            )
+            '/root/child' = @(
+                [pscustomobject]@{ FullName='/root/child/b.TXT'; Name='b.TXT'; IsDirectory=$false }
+                [pscustomobject]@{ FullName='/root/child/deeper'; Name='deeper'; IsDirectory=$true }
+                [pscustomobject]@{ FullName='/root/child/note.md'; Name='note.md'; IsDirectory=$false }
+            )
+            '/root/child/deeper' = @(
+                [pscustomobject]@{ FullName='/root/child/deeper/c.txt'; Name='c.txt'; IsDirectory=$false }
+            )
+        }
+
+        $names = @(Get-ScpChildItem -Session $fake -RemotePath '/root' -Recurse -Depth 1 -FilesOnly -Filter '*.txt' -Name)
+        $names | Should -Be @('a.txt', 'b.TXT')
+
+        $listings = @($fake.Calls | Where-Object { $_[0] -eq 'List' })
+        @($listings | ForEach-Object { $_[1] }) | Should -Be @('/root', '/root/child')
+        @($listings | ForEach-Object { $_[3].ToString() }) | Should -Be @('MatchDirectories', 'MatchDirectories')
+    }
+
+    It 'includes boundary directories without opening them and keeps relative roots working' {
+        $fake.Directories = @{
+            '.' = @(
+                [pscustomobject]@{ FullName='/home/test/child'; Name='child'; IsDirectory=$true }
+            )
+            '/home/test/child' = @(
+                [pscustomobject]@{ FullName='/home/test/child/deeper'; Name='deeper'; IsDirectory=$true }
+            )
+        }
+
+        Get-ScpChildItem -Session $fake -Recurse -Depth 1 -DirectoriesOnly -Name |
+            Should -Be @('child', 'deeper')
+
+        @($fake.Calls | ForEach-Object { $_[1] }) |
+            Should -Be @('.', '/home/test/child')
+    }
+
+    It 'keeps native enumeration for unlimited recursion including the requested filter' {
+        $fake.Items = @(
+            [pscustomobject]@{ FullName='/root/a.txt'; Name='a.txt'; IsDirectory=$false }
+            [pscustomobject]@{ FullName='/root/child/b.txt'; Name='b.txt'; IsDirectory=$false }
         )
-        @(Get-ScpChildItem -Session $fake -RemotePath '/root' -Recurse -Depth 1 -FilesOnly).Count | Should -Be 2
+
+        Get-ScpChildItem -Session $fake -RemotePath '/root' -Recurse -Depth 0 -FilesOnly -Filter '*.txt' -Name |
+            Should -Be @('a.txt', 'b.txt')
+
+        $fake.Calls.Count | Should -Be 1
+        $fake.Calls[0][2] | Should -Be '*.txt'
         $fake.Calls[0][3].ToString() | Should -Be AllDirectories
     }
+
+    It 'lists nothing from an empty directory without extra remote calls' {
+        $fake.Directories = @{ '/empty' = @() }
+
+        @(Get-ScpChildItem -Session $fake -RemotePath '/empty' -Recurse -Depth 1).Count |
+            Should -Be 0
+
+        $fake.Calls.Count | Should -Be 1
+    }
+
+    It 'warns about a failed child listing but rejects a failed root listing' {
+        $constructor = [WinSCP.SessionRemoteException].GetConstructors([Reflection.BindingFlags]'NonPublic,Instance')[0]
+        $failure = $constructor.Invoke([object[]]@($null, 'Access denied'))
+
+        $fake.Directories = @{
+            '/root' = @(
+                [pscustomobject]@{ FullName='/root/private'; Name='private'; IsDirectory=$true }
+                [pscustomobject]@{ FullName='/root/public.txt'; Name='public.txt'; IsDirectory=$false }
+            )
+        }
+        $fake.ListingErrors['/root/private'] = $failure
+
+        $output = @(Get-ScpChildItem -Session $fake -RemotePath '/root' -Recurse -Depth 1 -FilesOnly -Name 3>&1)
+        $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $names = @($output | Where-Object { $_ -is [string] })
+
+        $names | Should -Be 'public.txt'
+        $warnings.Count | Should -Be 1
+        $warnings[0].ToString() | Should -Match '/root/private'
+
+        $fake.ListingErrors['/root'] = $failure
+        { Get-ScpChildItem -Session $fake -RemotePath '/root' -Recurse -Depth 1 } |
+            Should -Throw '*Access denied*'
+    }
+
     It 'downloads without removing sources and checks results' {
         $result=Receive-ScpItem -Session $fake -RemotePath '/remote/*.txt' -LocalPath $TestDrive
         $fake.Calls[0][3] | Should -BeFalse

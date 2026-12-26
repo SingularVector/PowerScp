@@ -2,19 +2,188 @@
 {
     <#
         .SYNOPSIS
-            Open a session from connection parameters or reusable SessionOptions.
-
-        .PARAMETER Name
-            Optional name for retrieving this session with Get-ScpSession. Names must be unique.
+            Open and register a WinSCP session.
 
         .DESCRIPTION
-            Opens and registers a connection. Windows is required. Use verified fingerprints
-            for SSH connections and dispose sessions in a finally block. Module removal
-            also disposes tracked sessions. WhatIf builds options without opening a connection.
+            Open a connection on Windows using connection parameters or a reusable SessionOptions
+            object. The module tracks successfully opened sessions by name. Dispose them in a
+            finally block; unloading the module also disposes tracked sessions. WhatIf builds the
+            connection options without opening a connection.
+
+        .PARAMETER SessionOptions
+            Reusable WinSCP.SessionOptions object from New-ScpSessionOptions. Accepts input
+            through the pipeline; cannot be combined with individual connection settings.
+
+        .PARAMETER RemoteHost
+            Server hostname or address. Required to open a connection unless supplied by
+            SessionUrl or the default S3 endpoint.
+
+        .PARAMETER UserName
+            Login name, or access key ID for S3. Use Credentials instead for new scripts. Do not
+            combine with Credentials.
+
+        .PARAMETER UserPassword
+            Legacy plaintext password or S3 secret access key. Prefer Credentials and do not put
+            secrets in command history or scripts.
+
+        .PARAMETER Credentials
+            A PSCredential object containing a username and secure password, or the S3 access key
+            ID and secret. Do not combine with UserName or UserPassword.
+
+        .PARAMETER Protocol
+            Connection protocol: Scp (default for compatibility), Sftp, Ftp, Webdav or S3. Specify
+            Sftp explicitly for SFTP.
+
+        .PARAMETER ServerPort
+            Remote TCP port. Zero (default) lets WinSCP choose the protocol port.
+
+        .PARAMETER ConnectionTimeOut
+            Connection response timeout as a TimeSpan, default 15 seconds.
+
+        .PARAMETER NoSshKeyCheck
+            Legacy switch that accepts any SSH host key when true, disabling identity
+            verification. Avoid it; use a verified fingerprint. Explicit false disables the bypass
+            and conflicts with a policy that accepts any key.
+
+        .PARAMETER NoTlsCheck
+            Accept any TLS certificate when true, disabling certificate verification. Avoid it;
+            use normal certificate validation or a verified certificate fingerprint. Explicit
+            false keeps validation enabled.
+
+        .PARAMETER SshHostKeyFingerprint
+            One or more independently verified SSH host key fingerprints. Multiple values are
+            joined as alternatives.
+
+        .PARAMETER SshHostKeyPolicy
+            Check (default) requires a verified fingerprint for SSH. AcceptNew uses trust on first
+            use; GiveUpSecurityAndAcceptAny disables host key verification and is not recommended.
+
+        .PARAMETER SshKeyPath
+            Literal local path to an SSH private key file. The file must exist.
+
+        .PARAMETER SshKeyPassword
+            Legacy plaintext private-key or client-certificate passphrase. Prefer
+            SecurePrivateKeyPassphrase. Requires a key or client certificate and cannot be
+            combined with the secure passphrase.
+
+        .PARAMETER SecurePrivateKeyPassphrase
+            SecureString passphrase for an SSH private key or TLS client certificate. Requires the
+            corresponding key or certificate path.
+
+        .PARAMETER NoSSHKeyPassword
+            Compatibility switch for an unencrypted key. No passphrase is needed by default;
+            conflicts with a supplied passphrase.
+
+        .PARAMETER FtpMode
+            FTP data connection mode: Passive (default) or Active. Requires Protocol Ftp.
+
+        .PARAMETER FtpSecure
+            FTP security mode: None (plain FTP, default), Explicit or Implicit TLS. Requires
+            Protocol Ftp. Prefer encrypted FTP when supported.
+
+        .PARAMETER WebDavSecure
+            Enable TLS for WebDAV. Use only with Protocol Webdav; conflicts with Secure false when
+            enabled.
+
+        .PARAMETER WebDavRoot
+            Remote root for WebDAV or S3, for example /dav or /bucket. Use forward slashes. Cannot
+            be combined with S3Bucket.
+
+        .PARAMETER Secure
+            Enable or disable TLS for WebDAV or S3. S3 uses TLS by default; false explicitly
+            selects unencrypted HTTP.
+
+        .PARAMETER TlsHostCertificateFingerprint
+            Independently verified TLS certificate fingerprint for a server requiring explicit
+            trust. Do not use an unverified value.
+
+        .PARAMETER TlsClientCertificatePath
+            Literal local path to a TLS client certificate file for certificate-based
+            authentication.
+
+        .PARAMETER RawSettings
+            Hashtable of additional WinSCP raw session settings. Named S3 settings take precedence
+            over matching raw settings.
+
+        .PARAMETER SessionUrl
+            WinSCP session URL, such as ftpes://example.org:2121/. Explicit connection parameters
+            override parsed values. Avoid passwords in URLs.
+
+        .PARAMETER S3Bucket
+            S3 bucket name without slashes. Sets the connection root; cannot be combined with
+            WebDavRoot.
+
+        .PARAMETER S3Region
+            S3 region name, for example eu-central-1.
+
+        .PARAMETER S3SessionToken
+            SecureString token for temporary S3 credentials. WinSCP receives it through its raw
+            settings.
+
+        .PARAMETER S3UrlStyle
+            VirtualHost or Path addressing. Some S3-compatible endpoints require Path.
+
+        .PARAMETER S3CredentialsFromEnvironment
+            Use WinSCP credential discovery through supported AWS environment variables or
+            credential files. Do not combine with explicit access keys.
+
+        .PARAMETER S3Profile
+            Named AWS credential profile supported by WinSCP. Enables environment/profile
+            credential lookup; cannot be combined with explicit access keys or
+            S3CredentialsFromEnvironment false.
+
+        .PARAMETER Name
+            Optional unique name for Get-ScpSession. A GUID is generated when omitted.
+
+        .PARAMETER SessionLogPath
+            Local path for WinSCP session logging. Protect logs from unauthorized access.
+
+        .PARAMETER DebugLogPath
+            Local path for WinSCP assembly debug logging. Debug logs can contain sensitive
+            operational information.
+
+        .PARAMETER DebugLevel
+            WinSCP debug log level from -1 to 2. Defaults to 0.
+
+        .PARAMETER ReconnectTime
+            TimeSpan allowed for reconnecting after a connection loss. Defaults to 120 seconds.
+
+        .PARAMETER XmlLogPath
+            Local path for the WinSCP XML operation log.
+
+        .PARAMETER XmlLogPreserve
+            Keep the XML operation log after the session is disposed.
+
+        .PARAMETER RawConfiguration
+            Hashtable of additional WinSCP application configuration settings.
 
         .EXAMPLE
-            $session = New-ScpSession -RemoteHost sftp.example.org -Protocol Sftp -Credentials (Get-Credential) -SshHostKeyFingerprint $verifiedFingerprint
-            Opens an SFTP connection using a fingerprint verified with the server administrator.
+            $connection = @{
+                RemoteHost            = 'sftp.example.org'
+                Protocol              = 'Sftp'
+                Credentials           = (Get-Credential)
+                SshHostKeyFingerprint = $verifiedFingerprint
+            }
+
+            $session = New-ScpSession @connection
+            Opens an SFTP connection with a host key fingerprint you have independently verified.
+            Release the session with Remove-ScpSession when finished.
+
+        .EXAMPLE
+            $options | New-ScpSession -Name archive -WhatIf
+            Previews opening a named session from previously constructed options.
+
+        .OUTPUTS
+            WinSCP.Session
+
+        .LINK
+            New-ScpSessionOptions
+
+        .LINK
+            Remove-ScpSession
+
+        .LINK
+            https://winscp.net/eng/docs/library_sessionoptions
     #>
 
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingUsernameAndPasswordParams', '', Justification = 'Legacy username/password parameters are retained for compatibility; PSCredential is the recommended alternative.')]
@@ -232,12 +401,14 @@
                 }
 
                 $sessionObject.XmlLogPreserve = [bool]$XmlLogPreserve
+
                 foreach ($key in $RawConfiguration.Keys)
                 {
                     $sessionObject.AddRawConfiguration([string]$key, [string]$RawConfiguration[$key])
                 }
 
                 $sessionObject.Open($options)
+
                 if (!$Name)
                 {
                     $sessionName = [guid]::NewGuid().ToString()
