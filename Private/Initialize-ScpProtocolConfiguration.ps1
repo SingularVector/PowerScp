@@ -1,4 +1,4 @@
-﻿function Initialize-ScpProtocolOptions
+﻿function Initialize-ScpProtocolConfiguration
 {
     param
     (

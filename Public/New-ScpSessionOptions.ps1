@@ -326,8 +326,8 @@
     # Apply independent groups in precedence order. Only explicitly bound settings
     # override a parsed URL; the public parameter defaults remain authoritative.
     Initialize-ScpAuthentication -Options $options -Parameters $PSBoundParameters
-    Initialize-ScpProtocolOptions -Options $options -Parameters $PSBoundParameters -FtpMode $FtpMode -FtpSecure $FtpSecure
-    Initialize-ScpRawSettings -Options $options -Parameters $PSBoundParameters
+    Initialize-ScpProtocolConfiguration -Options $options -Parameters $PSBoundParameters -FtpMode $FtpMode -FtpSecure $FtpSecure
+    Initialize-ScpRawConfiguration -Options $options -Parameters $PSBoundParameters
 
     $options
 }

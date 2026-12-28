@@ -1,4 +1,4 @@
-﻿function Initialize-ScpRawSettings
+﻿function Initialize-ScpRawConfiguration
 {
     param
     (

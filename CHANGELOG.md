@@ -15,6 +15,7 @@
 - **Fix** *Receive-ScpItem* — Reject explicitly empty destination filenames and stop on failed source metadata checks.
 - **Fix** *Transfer, removal, relocation, content and remote command operations* — Stop the invocation on operation failures rather than continuing through a batch or emitting a failed result as successful output.
 - **Fix** *New-ScpSessionOptions* — Preserve an explicitly selected non-bypass host-key policy; reject contradictory security switches and passphrase settings.
+- **Fix** *Private session option helpers* — Use singular-noun names to satisfy the PSUseSingularNouns static-analysis rule without changing the public interface.
 - **Fix** *Get-HostFingerPrint* — Reject mixed credential representations before scanning.
 - **Update** *Regression tests and documentation* — Cover safety checks and default error handling; document compatibility changes.
 
